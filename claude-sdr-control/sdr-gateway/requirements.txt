@@ -1,0 +1,72 @@
+# SDR Gateway - Python Dependencies
+
+# Core Dependencies (Phase 1)
+pyhackrf2>=0.2.0           # HackRF One control library
+websockets>=12.0           # WebSocket server (asyncio-based)
+numpy>=1.24.0              # IQ sample processing
+
+# Optional Dependencies (Development)
+pytest>=7.4.0              # Unit testing
+pytest-asyncio>=0.21.0     # Async test support
+
+# Optional Dependencies (Phase 5 - Production)
+# fastapi>=0.104.0         # REST API (alongside WebSocket)
+# uvicorn>=0.24.0          # ASGI server for FastAPI
+# prometheus-client>=0.19.0 # Metrics export
+# pyyaml>=6.0              # Configuration file support
+
+# Installation Instructions:
+# ========================
+#
+# 1. Install system dependencies FIRST:
+#
+#    Windows:
+#      - Download HackRF tools from: https://github.com/greatscottgadgets/hackrf/releases
+#      - Install Zadig drivers (included in release)
+#      - Test with: hackrf_info
+#
+#    Linux (Debian/Ubuntu):
+#      sudo apt-get update
+#      sudo apt-get install hackrf libhackrf-dev
+#
+#    macOS:
+#      brew install hackrf
+#
+# 2. Install Python dependencies:
+#
+#    pip install -r requirements.txt
+#
+# 3. Verify installation:
+#
+#    python -c "from pyhackrf2 import HackRF; print('✅ pyhackrf2 OK')"
+#    python -c "import websockets; print('✅ websockets OK')"
+#    python -c "import numpy; print('✅ numpy OK')"
+#
+# 4. Test HackRF connection:
+#
+#    hackrf_info
+#    # Should show: Found HackRF + serial number
+#
+# Troubleshooting:
+# ===============
+#
+# "No HackRF devices found":
+#   - Check USB connection
+#   - Windows: Install Zadig driver
+#   - Linux: Add udev rules or run as root
+#   - Ensure device not in use by another program
+#
+# "pyhackrf2 install fails":
+#   - Ensure libhackrf system library installed first
+#   - Windows: Download from GitHub releases
+#   - Linux: apt-get install libhackrf-dev
+#
+# "ImportError: DLL load failed":
+#   - Windows: Ensure hackrf.dll in PATH
+#   - Usually in C:\Program Files\HackRF\bin\
+#
+# Version Notes:
+# =============
+# - pyhackrf2: Recommended over python-hackrf (better performance)
+# - websockets: v12+ required for modern asyncio features
+# - numpy: For IQ sample processing (power spectrum, etc.)

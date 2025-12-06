@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(tree:*)",
+      "Bash(cmd //c \"tree /F /A d:\\AI-DEV\\SDR\")",
+      "Bash(cloc:*)",
+      "Bash(cmd //c \"where cloc\")",
+      "Bash(npx cloc:*)"
+    ],
+    "deny": [],
+    "ask": []
+  }
+}

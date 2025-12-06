@@ -1,0 +1,27 @@
+# Claude SDR Control - Requirements
+# Python 3.8+
+
+# Web server
+fastapi>=0.104.0
+uvicorn>=0.24.0
+python-multipart>=0.0.6
+websockets>=12.0
+
+# Database (SQLite + SQLAlchemy)
+sqlalchemy>=2.0.0
+alembic>=1.12.0
+
+# Serial communication
+pyserial>=3.5
+
+# CLI interface
+click>=8.0.0
+
+# Optional: Direct HackRF control (Phase 5)
+# pyhackrf2>=0.2.0
+
+# Development dependencies (optional)
+# pytest>=7.0.0
+# pytest-cov>=4.0.0
+# black>=23.0.0
+# flake8>=6.0.0

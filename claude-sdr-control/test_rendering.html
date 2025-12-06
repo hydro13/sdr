@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Test Waterfall Rendering</title>
+</head>
+<body>
+<h1>Test Waterfall - Open Browser Console</h1>
+<canvas id="waterfall" width="1400" height="700" style="border: 1px solid white; background: black;"></canvas>
+
+<script>
+const canvas = document.getElementById('waterfall');
+const ctx = canvas.getContext('2d');
+
+// Test 1: Can we draw a line?
+console.log('[TEST] Drawing test line...');
+ctx.fillStyle = 'red';
+ctx.fillRect(0, 0, canvas.width, 1);
+console.log('[TEST] Red line drawn at top');
+
+// Test 2: Can we use ImageData?
+console.log('[TEST] Testing ImageData...');
+const imageData = ctx.createImageData(canvas.width, 1);
+const pixels = imageData.data;
+
+for (let x = 0; x < canvas.width; x++) {
+    const pixelIndex = x * 4;
+    pixels[pixelIndex] = 0;      // R
+    pixels[pixelIndex + 1] = 255; // G  (green line)
+    pixels[pixelIndex + 2] = 0;   // B
+    pixels[pixelIndex + 3] = 255; // A
+}
+
+ctx.putImageData(imageData, 0, 50);
+console.log('[TEST] Green line drawn at y=50');
+
+console.log('[TEST] All tests passed! Canvas rendering works!');
+</script>
+</body>
+</html>
