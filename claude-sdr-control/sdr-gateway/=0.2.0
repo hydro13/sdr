@@ -1,6 +1,0 @@
-Collecting pyhackrf2
-  Downloading pyhackrf2-1.0.3-py3-none-any.whl.metadata (4.7 kB)
-Requirement already satisfied: numpy>=1.24 in c:\users\stati\appdata\local\programs\python\python312\lib\site-packages (from pyhackrf2) (2.3.4)
-Downloading pyhackrf2-1.0.3-py3-none-any.whl (9.1 kB)
-Installing collected packages: pyhackrf2
-Successfully installed pyhackrf2-1.0.3
