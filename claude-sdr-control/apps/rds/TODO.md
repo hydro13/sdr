@@ -1,14 +1,15 @@
 # RDS App - TODO List
 
 **App**: RDS (Radio Data System)
-**Status**: 🔴 Not Started (Planning Phase)
-**Last Updated**: 2025-11-22
+**Status**: PRODUCTION (REPLAY + LIVE mode)
+**Last Updated**: 2026-02-16
 
 ---
 
-## 📡 What is RDS?
+## What is RDS?
 
 RDS (Radio Data System) provides digital information alongside FM radio broadcasts:
+
 - Station name (PS - Program Service)
 - Program type (PTY)
 - Radio text (RT - scrolling text)
@@ -19,42 +20,51 @@ RDS (Radio Data System) provides digital information alongside FM radio broadcas
 
 ---
 
-## 🔥 HIGH PRIORITY (Phase 1: Basic RDS Reception)
+## COMPLETED
 
-### Core Functionality
-- [ ] **Serial Console integration** - Control PortaPack RDS app
-- [ ] **RDS decoder** - Decode PS, RT, PTY
-- [ ] **Station scanning** - Scan FM band for RDS stations
-- [ ] **Station list** - List detected RDS stations
-- [ ] **Live monitoring** - Real-time RDS data display
-
-### Data Display
-- [ ] **Station name (PS)** - Show station identifier
-- [ ] **Radio text (RT)** - Display scrolling text
-- [ ] **Program type (PTY)** - Show genre/type
-- [ ] **Alternative frequencies** - List AF
-- [ ] **Signal strength** - RSSI monitoring
+- [x] **RDS Parser** - `src/claude_sdr/parsers/rds.py`
+  - PS (Program Service name) decoding
+  - RT (Radio Text) with history tracking
+  - PTY codes (32 European program types)
+  - PI code, AF list, TP/TA/Stereo flags
+  - Signal strength tracking
+- [x] **Dashboard** - `static/rds-dashboard.html`
+  - FM stations table (freq, name, genre, signal, stereo, TP)
+  - "Now Playing" panel with large frequency display
+  - Scrolling Radio Text (CSS animation)
+  - RDS flags display (STEREO, TP, TA, MUSIC)
+  - Alternative Frequencies clickable list
+  - Radio Text history panel
+- [x] **Server Integration** - `sdr_web_server.py`
+  - WebSocket endpoint `/ws/rds`
+  - REST API `/api/v1/rds/stations`, `/api/v1/rds/station/{freq}`
+  - Background update loop (REPLAY + LIVE mode)
+- [x] **Sample Data** - `logs/RDS/RDS.TXT`
+  - 8000 entries: 16 Belgian/Dutch/German FM stations
+  - Realistic Radio Text messages (news, music, traffic)
+- [x] **LIVE Mode** - `portapack.py:read_rds_log()`
+  - Serial reading from PortaPack `LOGS/RDS/RDS.TXT`
 
 ---
 
-## 🎨 MEDIUM PRIORITY (Phase 2: Advanced Features)
+## TODO (Phase 2: Enhancements)
 
-### Features
 - [ ] **Traffic announcements** - Alert on TA/TP flags
-- [ ] **Station database** - Store RDS station info
+- [ ] **Station database** - Persistent storage of discovered stations
 - [ ] **Coverage mapping** - Map RDS station coverage
-- [ ] **Text history** - Log radio text messages
+- [ ] **Audio streaming** - Play demodulated FM audio in browser
+- [ ] **Station presets** - Quick-tune to favorite stations
 
 ---
 
-## 🔗 Related Files
+## Related Files
 
-**Documentation**:
-- [ROADMAP.md](ROADMAP.md)
-- [SESSION-PROMPT.md](SESSION-PROMPT.md)
-- [../../TODO.md](../../TODO.md)
+- Parser: `src/claude_sdr/parsers/rds.py`
+- Dashboard: `static/rds-dashboard.html`
+- Sample data: `logs/RDS/RDS.TXT`
+- PortaPack app: `rds`
 
 ---
 
 **Maintained by**: Robin (RetryR)
-**Last Review**: 2025-11-22
+**Last Review**: 2026-02-16

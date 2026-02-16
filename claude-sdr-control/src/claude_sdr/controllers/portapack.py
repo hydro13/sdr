@@ -31,7 +31,11 @@ def auto_detect_serial_port() -> Optional[str]:
     for p in ports:
         desc = (p.description or '').lower()
         if 'portapack' in desc or 'hackrf' in desc or 'acm' in desc:
-            return p.device
+            device = p.device
+            # On macOS, prefer /dev/tty.* over /dev/cu.* for serial I/O
+            if sys.platform == 'darwin' and '/dev/cu.' in device:
+                device = device.replace('/dev/cu.', '/dev/tty.')
+            return device
         candidates.append(p.device)
 
     # On macOS/Linux, also check common paths
@@ -491,6 +495,70 @@ class PortaPackController:
         offset = max(0, filesize - tail_bytes)
 
         # Read data
+        return self.read_file(file_path, offset=offset, length=tail_bytes)
+
+    def read_rds_log(self, tail_bytes: int = 10000) -> str:
+        """Read recent RDS FM station data from PortaPack log file.
+
+        Args:
+            tail_bytes: Number of bytes to read from end of file
+
+        Returns:
+            Log content as string (recent RDS station data)
+        """
+        file_path = "LOGS/RDS/RDS.TXT"
+        filesize = self.get_file_size(file_path)
+        if not filesize:
+            return ""
+        offset = max(0, filesize - tail_bytes)
+        return self.read_file(file_path, offset=offset, length=tail_bytes)
+
+    def read_weatherstation_log(self, tail_bytes: int = 10000) -> str:
+        """Read recent weather sensor data from PortaPack log file.
+
+        Args:
+            tail_bytes: Number of bytes to read from end of file
+
+        Returns:
+            Log content as string (recent weather sensor readings)
+        """
+        file_path = "LOGS/WEATHER/WEATHER.TXT"
+        filesize = self.get_file_size(file_path)
+        if not filesize:
+            return ""
+        offset = max(0, filesize - tail_bytes)
+        return self.read_file(file_path, offset=offset, length=tail_bytes)
+
+    def read_subghz_log(self, tail_bytes: int = 10000) -> str:
+        """Read recent Sub-GHz signal captures from PortaPack log file.
+
+        Args:
+            tail_bytes: Number of bytes to read from end of file
+
+        Returns:
+            Log content as string (recent SubGHz signal captures)
+        """
+        file_path = "LOGS/SUBGHZ/SUBGHZ.TXT"
+        filesize = self.get_file_size(file_path)
+        if not filesize:
+            return ""
+        offset = max(0, filesize - tail_bytes)
+        return self.read_file(file_path, offset=offset, length=tail_bytes)
+
+    def read_recon_log(self, tail_bytes: int = 10000) -> str:
+        """Read recent Recon frequency scan data from PortaPack log file.
+
+        Args:
+            tail_bytes: Number of bytes to read from end of file
+
+        Returns:
+            Log content as string (recent frequency scan results)
+        """
+        file_path = "LOGS/RECON/RECON.TXT"
+        filesize = self.get_file_size(file_path)
+        if not filesize:
+            return ""
+        offset = max(0, filesize - tail_bytes)
         return self.read_file(file_path, offset=offset, length=tail_bytes)
 
     def __enter__(self):

@@ -34,6 +34,14 @@ from spectrum_analyzer import SpectrumAnalyzer
 from src.claude_sdr.controllers.portapack import PortaPackController
 from src.claude_sdr.parsers.adsb import ADSBParser
 from src.claude_sdr.parsers.aprs import APRSParser
+from src.claude_sdr.parsers.rds import RDSParser
+from src.claude_sdr.parsers.weatherstation import WeatherStationParser
+from src.claude_sdr.parsers.subghz import SubGHzParser
+from src.claude_sdr.parsers.recon import ReconParser
+from src.claude_sdr.decoders import (
+    ADSBDecoder, ReconDecoder, RDSDecoder,
+    WeatherDecoder, APRSDecoder, FMAudioDecoder
+)
 from src.claude_sdr.database import (
     init_database,
     get_db,
@@ -150,10 +158,47 @@ parser: ADSBParser = None  # ADS-B parser
 aprs_parser: APRSParser = None  # APRS parser
 connected_websockets: List[WebSocket] = []  # ADS-B WebSocket clients
 connected_aprs_websockets: List[WebSocket] = []  # APRS WebSocket clients
+connected_rds_websockets: List[WebSocket] = []  # RDS WebSocket clients
+connected_weatherstation_websockets: List[WebSocket] = []  # WeatherStation WebSocket clients
+connected_subghz_websockets: List[WebSocket] = []  # SubGHz WebSocket clients
+connected_recon_websockets: List[WebSocket] = []  # Recon WebSocket clients
 connected_gateway_websockets: List[WebSocket] = []  # Gateway WebSocket clients (Phase 5.1)
 connected_lookingglass_websockets: List[WebSocket] = []  # Looking Glass WebSocket clients (Phase 5.1)
+
+# New module parsers
+rds_parser: Optional[RDSParser] = None
+weatherstation_parser: Optional[WeatherStationParser] = None
+subghz_parser: Optional[SubGHzParser] = None
+recon_parser: Optional[ReconParser] = None
 replay_mode: bool = True  # Toggle between LIVE and REPLAY mode (default: REPLAY to prevent blocking)
 update_interval: float = 2.0  # Update interval in seconds (configurable via API)
+live_update_interval: float = 10.0  # LIVE mode interval (slow! each read = 4 serial commands)
+
+# Data source modes: 'replay' (local files), 'serial' (PortaPack), 'gateway' (HackRF via Gateway)
+data_source_mode: str = 'replay'  # Active data source
+
+# Serial lock to prevent concurrent PortaPack access (causes hardware stack overflow!)
+import threading
+serial_lock = threading.Lock()
+
+# Track which app is currently active on PortaPack (only poll this app's log in LIVE mode)
+active_portapack_app: Optional[str] = None
+
+# Gateway decoder instances (IQ → decoded data → existing parsers)
+adsb_decoder: Optional[ADSBDecoder] = None
+rds_decoder: Optional[RDSDecoder] = None
+weather_decoder: Optional[WeatherDecoder] = None
+subghz_decoder: Optional[WeatherDecoder] = None  # Reuses WeatherDecoder in subghz mode
+aprs_decoder: Optional[APRSDecoder] = None
+recon_decoder: Optional[ReconDecoder] = None
+active_decoder: Optional[str] = None  # Which decoder is currently running
+active_decoder_task: Optional[asyncio.Task] = None  # Background task for active decoder
+gateway_url: str = "ws://localhost:5053"  # SDR Gateway WebSocket URL
+
+# FM Audio state (live FM radio playback)
+fm_audio_decoder: Optional[FMAudioDecoder] = None
+fm_audio_task: Optional[asyncio.Task] = None
+connected_fm_audio_websockets: List[WebSocket] = []  # Browser clients receiving audio
 
 # Looking Glass state (Phase 5.1 - Spectrum Analyzer)
 lookingglass_active: bool = False  # Is Looking Glass actively capturing?
@@ -343,6 +388,110 @@ def init_portapack():
         logger.error(f"[ERROR] PortaPack connection failed: {e}")
         return False
 
+def safe_serial_read(read_func, tail_bytes=10000):
+    """Thread-safe serial read with lock to prevent concurrent PortaPack access."""
+    with serial_lock:
+        return read_func(tail_bytes=tail_bytes)
+
+
+# ========== Gateway Decoder Management ==========
+
+async def start_gateway_decoder(decoder_name: str):
+    """Start a Gateway IQ decoder for the specified app."""
+    global active_decoder, active_decoder_task
+    global adsb_decoder, rds_decoder, weather_decoder, subghz_decoder, aprs_decoder, recon_decoder
+
+    # Stop any running decoder first and wait for Gateway to fully release HackRF
+    if active_decoder:
+        await stop_gateway_decoder()
+        # Wait for Gateway to stop the old stream and release HackRF before retuning
+        logger.info("[DECODER] Waiting for Gateway to release HackRF...")
+        await asyncio.sleep(1.5)  # HackRF needs time to stop capture + retune
+    else:
+        await stop_gateway_decoder()
+
+    # Map decoder name to decoder instance and parser
+    decoder_map = {
+        'adsb': ('adsb', ADSBDecoder, parser, 'parse_line'),
+        'rds': ('rds', RDSDecoder, rds_parser, 'parse_line'),
+        'weather': ('weather', WeatherDecoder, weatherstation_parser, 'parse_line'),
+        'subghz': ('subghz', WeatherDecoder, subghz_parser, 'parse_line'),
+        'aprs': ('aprs', APRSDecoder, aprs_parser, 'parse_packet'),
+        'recon': ('recon', ReconDecoder, recon_parser, 'parse_line'),
+    }
+
+    if decoder_name not in decoder_map:
+        logger.error(f"[DECODER] Unknown decoder: {decoder_name}")
+        return False
+
+    name, decoder_class, target_parser, parse_method = decoder_map[decoder_name]
+
+    # Create decoder instance
+    dec = decoder_class()
+
+    # Special config for subghz mode
+    if decoder_name == 'subghz':
+        dec.set_mode('subghz')
+
+    # Create callback that feeds decoded lines into existing parser
+    async def on_decoded(lines):
+        """Feed decoded text lines into the existing parser."""
+        for line in lines:
+            line = line.strip()
+            if line:
+                getattr(target_parser, parse_method)(line)
+
+    # Store decoder reference
+    if decoder_name == 'adsb':
+        adsb_decoder = dec
+    elif decoder_name == 'rds':
+        rds_decoder = dec
+    elif decoder_name == 'weather':
+        weather_decoder = dec
+    elif decoder_name == 'subghz':
+        subghz_decoder = dec
+    elif decoder_name == 'aprs':
+        aprs_decoder = dec
+    elif decoder_name == 'recon':
+        recon_decoder = dec
+
+    # Start decoder as background task
+    active_decoder = decoder_name
+    active_decoder_task = asyncio.create_task(dec.run(gateway_url, on_decoded))
+    logger.info(f"[DECODER] Started '{decoder_name}' decoder via Gateway @ {gateway_url}")
+    return True
+
+
+async def stop_gateway_decoder():
+    """Stop the currently running Gateway decoder."""
+    global active_decoder, active_decoder_task
+
+    if active_decoder_task and not active_decoder_task.done():
+        # Get the decoder instance and stop it
+        decoder_instances = {
+            'adsb': adsb_decoder,
+            'rds': rds_decoder,
+            'weather': weather_decoder,
+            'subghz': subghz_decoder,
+            'aprs': aprs_decoder,
+            'recon': recon_decoder,
+        }
+        dec = decoder_instances.get(active_decoder)
+        if dec:
+            await dec.stop()
+            # Give decoder time to send stop_stream to Gateway and disconnect cleanly
+            await asyncio.sleep(0.5)
+        active_decoder_task.cancel()
+        try:
+            await asyncio.wait_for(active_decoder_task, timeout=3.0)
+        except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+            pass
+        logger.info(f"[DECODER] Stopped '{active_decoder}' decoder")
+
+    active_decoder = None
+    active_decoder_task = None
+
+
 # Background task: Read aircraft data every 2 seconds
 async def aircraft_update_loop():
     """Continuously read aircraft data and broadcast to all clients"""
@@ -350,73 +499,69 @@ async def aircraft_update_loop():
         try:
             log_data = ""
 
-            if replay_mode:
-                # REPLAY MODE: Read from LOCAL file (no PortaPack needed!)
+            if data_source_mode == 'replay':
+                # REPLAY MODE: Read from LOCAL file (no hardware needed!)
                 local_log = Path(__file__).parent / "logs" / "ADSB.TXT"
                 if local_log.exists():
-                    # CRITICAL: Clear parser before re-parsing entire log to prevent frame count inflation!
                     parser.clear()
-
                     log_data = local_log.read_text(encoding='utf-8', errors='ignore')
-                    logger.info(f"[REPLAY] Cleared parser, reading {len(log_data)} bytes from local log")
                 else:
                     log_data = ""
-                    logger.warning("[REPLAY] No local log file! Use /api/replay/download_log first")
-            elif portapack and portapack.connected:
-                # LIVE MODE: Read only recent data (tail) from PortaPack
-                log_data = portapack.read_aircraft_log(tail_bytes=10000)
+            elif data_source_mode == 'serial' and portapack and portapack.connected and active_portapack_app == 'adsbrx':
+                # SERIAL MODE: PortaPack serial console (Windows/original setup)
+                log_data = await asyncio.to_thread(safe_serial_read, portapack.read_aircraft_log)
+            elif data_source_mode == 'gateway' and active_decoder == 'adsb':
+                # GATEWAY MODE: Decoder feeds parser directly in background
+                # No need to read data - parser is already being fed by adsb_decoder
+                log_data = None  # Signal that parser already has data
 
-            if log_data:
-                # Parse data
+            if log_data is not None and log_data:
                 for line in log_data.split('\n'):
                     parser.parse_line(line)
 
-                # Get aircraft list (NO age filter in replay mode!)
-                if replay_mode:
-                    # In replay mode, show ALL aircraft (no age filtering)
-                    aircraft_list = parser.get_aircraft_list(sort_by='last_seen')
-                else:
-                    # In live mode, only show recent aircraft (last 60 seconds)
-                    aircraft_list = parser.get_aircraft_list(recent_seconds=60, sort_by='last_seen')
+            # Get aircraft list - parser has data from any active source
+            if data_source_mode == 'replay':
+                aircraft_list = parser.get_aircraft_list(sort_by='last_seen')
+            else:
+                aircraft_list = parser.get_aircraft_list(recent_seconds=60, sort_by='last_seen')
 
-                # Prepare data for clients
-                data = {
-                    'timestamp': datetime.now().isoformat(),
-                    'aircraft_count': len(aircraft_list),
-                    'aircraft': [
-                        {
-                            'icao': ac.icao,
-                            'callsign': ac.callsign,
-                            'altitude': ac.altitude,
-                            'latitude': ac.latitude,
-                            'longitude': ac.longitude,
-                            'speed': ac.speed,
-                            'heading': ac.heading,
-                            'vertical_rate': ac.vertical_rate,
-                            'squawk': ac.squawk,
-                            'frames': ac.frames_received,
-                            'last_seen': ac.last_seen.isoformat() if ac.last_seen else None
-                        }
-                        for ac in aircraft_list
-                    ]
-                }
+            # Prepare data for clients
+            data = {
+                'timestamp': datetime.now().isoformat(),
+                'aircraft_count': len(aircraft_list),
+                'aircraft': [
+                    {
+                        'icao': ac.icao,
+                        'callsign': ac.callsign,
+                        'altitude': ac.altitude,
+                        'latitude': ac.latitude,
+                        'longitude': ac.longitude,
+                        'speed': ac.speed,
+                        'heading': ac.heading,
+                        'vertical_rate': ac.vertical_rate,
+                        'squawk': ac.squawk,
+                        'frames': ac.frames_received,
+                        'last_seen': ac.last_seen.isoformat() if ac.last_seen else None
+                    }
+                    for ac in aircraft_list
+                ]
+            }
 
-                # Broadcast to all connected clients
-                if connected_websockets:
-                    message = json.dumps(data)
-                    for ws in connected_websockets[:]:  # Copy list to avoid modification during iteration
-                        try:
-                            await ws.send_text(message)
-                        except:
-                            # Remove disconnected websocket
-                            if ws in connected_websockets:
-                                connected_websockets.remove(ws)
+            # Broadcast to all connected clients
+            if connected_websockets:
+                message = json.dumps(data)
+                for ws in connected_websockets[:]:
+                    try:
+                        await ws.send_text(message)
+                    except:
+                        if ws in connected_websockets:
+                            connected_websockets.remove(ws)
 
         except Exception as e:
             logger.error(f"[ERROR] Aircraft update loop: {e}")
 
         # Update based on configured interval
-        await asyncio.sleep(update_interval)
+        await asyncio.sleep(update_interval if data_source_mode in ('replay', 'gateway') else live_update_interval)
 
 async def aprs_update_loop():
     """Background task to update APRS station data and broadcast to clients"""
@@ -426,76 +571,253 @@ async def aprs_update_loop():
         try:
             log_data = ""
 
-            if replay_mode:
-                # REPLAY MODE: Read from LOCAL file (no PortaPack needed!)
+            if data_source_mode == 'replay':
                 local_log = Path(__file__).parent / "logs" / "APRS" / "APRS.TXT"
                 if local_log.exists():
-                    # CRITICAL: Clear parser before re-parsing entire log
                     aprs_parser.clear()
-
                     log_data = local_log.read_text(encoding='utf-8', errors='ignore')
-                    logger.info(f"[REPLAY] APRS: Cleared parser, reading {len(log_data)} bytes from local log")
                 else:
                     log_data = ""
-                    logger.warning("[REPLAY] APRS: No local log file!")
-            elif portapack and portapack.connected:
-                # LIVE MODE: Read only recent data (tail) from PortaPack
-                log_data = portapack.read_aprs_log(tail_bytes=10000)
+            elif data_source_mode == 'serial' and portapack and portapack.connected and active_portapack_app == 'aprsrx':
+                log_data = await asyncio.to_thread(safe_serial_read, portapack.read_aprs_log)
+            elif data_source_mode == 'gateway' and active_decoder == 'aprs':
+                log_data = None  # Parser fed by aprs_decoder
 
-            if log_data:
-                # Parse APRS packets
+            if log_data is not None and log_data:
                 for line in log_data.split('\n'):
                     aprs_parser.parse_packet(line.strip())
 
-                # Get stations list (NO age filter in replay mode!)
-                if replay_mode:
-                    # In replay mode, show ALL stations (no age filtering)
-                    stations_list = aprs_parser.get_stations_list(sort_by='last_seen')
-                else:
-                    # In live mode, only show recent stations (last 300 seconds)
-                    stations_list = aprs_parser.get_stations_list(recent_seconds=300, sort_by='last_seen')
+            if data_source_mode == 'replay':
+                stations_list = aprs_parser.get_stations_list(sort_by='last_seen')
+            else:
+                stations_list = aprs_parser.get_stations_list(recent_seconds=300, sort_by='last_seen')
 
-                # Prepare data for clients
-                data = {
-                    'timestamp': datetime.now().isoformat(),
-                    'station_count': len(stations_list),
-                    'stations': [
-                        {
-                            'callsign': st.callsign,
-                            'latitude': st.latitude,
-                            'longitude': st.longitude,
-                            'altitude': st.altitude,
-                            'symbol_table': st.symbol_table,
-                            'symbol_code': st.symbol_code,
-                            'comment': st.comment,
-                            'speed': st.speed,
-                            'heading': st.heading,
-                            'temperature': st.temperature,
-                            'wind_speed': st.wind_speed,
-                            'wind_direction': st.wind_direction,
-                            'packets': st.packets_received,
-                            'last_seen': st.last_seen.isoformat() if st.last_seen else None
-                        }
-                        for st in stations_list
-                    ]
-                }
+            # Prepare data for clients
+            data = {
+                'timestamp': datetime.now().isoformat(),
+                'station_count': len(stations_list),
+                'stations': [
+                    {
+                        'callsign': st.callsign,
+                        'latitude': st.latitude,
+                        'longitude': st.longitude,
+                        'altitude': st.altitude,
+                        'symbol_table': st.symbol_table,
+                        'symbol_code': st.symbol_code,
+                        'comment': st.comment,
+                        'speed': st.speed,
+                        'heading': st.heading,
+                        'temperature': st.temperature,
+                        'wind_speed': st.wind_speed,
+                        'wind_direction': st.wind_direction,
+                        'packets': st.packets_received,
+                        'last_seen': st.last_seen.isoformat() if st.last_seen else None
+                    }
+                    for st in stations_list
+                ]
+            }
 
-                # Broadcast to all connected APRS clients
-                if connected_aprs_websockets:
-                    message = json.dumps(data)
-                    for ws in connected_aprs_websockets[:]:  # Copy list to avoid modification during iteration
-                        try:
-                            await ws.send_text(message)
-                        except:
-                            # Remove disconnected websocket
-                            if ws in connected_aprs_websockets:
-                                connected_aprs_websockets.remove(ws)
+            # Broadcast to all connected APRS clients
+            if connected_aprs_websockets:
+                message = json.dumps(data)
+                for ws in connected_aprs_websockets[:]:
+                    try:
+                        await ws.send_text(message)
+                    except:
+                        if ws in connected_aprs_websockets:
+                            connected_aprs_websockets.remove(ws)
 
         except Exception as e:
             logger.error(f"[ERROR] APRS update loop: {e}")
 
         # Update based on configured interval
-        await asyncio.sleep(update_interval)
+        await asyncio.sleep(update_interval if data_source_mode in ('replay', 'gateway') else live_update_interval)
+
+# ========== RDS Update Loop ==========
+async def rds_update_loop():
+    """Background task to update RDS station data and broadcast to clients"""
+    global rds_parser
+
+    while True:
+        try:
+            if connected_rds_websockets:
+                log_data = ""
+
+                if data_source_mode == 'replay':
+                    local_log = Path(__file__).parent / "logs" / "RDS" / "RDS.TXT"
+                    if local_log.exists():
+                        rds_parser.clear()
+                        log_data = local_log.read_text(encoding='utf-8', errors='ignore')
+                elif data_source_mode == 'serial' and portapack and portapack.connected and active_portapack_app in ('fmradio', 'rdstx'):
+                    log_data = await asyncio.to_thread(safe_serial_read, portapack.read_rds_log)
+                elif data_source_mode == 'gateway' and active_decoder == 'rds':
+                    log_data = None  # Parser fed by rds_decoder
+
+                if log_data is not None and log_data:
+                    for line in log_data.split('\n'):
+                        rds_parser.parse_line(line.strip())
+
+                stations_list = rds_parser.get_stations_list(sort_by='frequency')
+
+                data = {
+                    'timestamp': datetime.now().isoformat(),
+                    'station_count': len(stations_list),
+                    'stations': [st.to_dict() for st in stations_list]
+                }
+
+                message = json.dumps(data)
+                for ws in connected_rds_websockets[:]:
+                    try:
+                        await ws.send_text(message)
+                    except:
+                        if ws in connected_rds_websockets:
+                            connected_rds_websockets.remove(ws)
+
+        except Exception as e:
+            logger.error(f"[ERROR] RDS update loop: {e}")
+
+        await asyncio.sleep(update_interval if data_source_mode in ('replay', 'gateway') else live_update_interval)
+
+# ========== WeatherStation Update Loop ==========
+async def weatherstation_update_loop():
+    """Background task to update weather sensor data and broadcast to clients"""
+    global weatherstation_parser
+
+    while True:
+        try:
+            if connected_weatherstation_websockets:
+                log_data = ""
+
+                if data_source_mode == 'replay':
+                    local_log = Path(__file__).parent / "logs" / "WEATHER" / "WEATHER.TXT"
+                    if local_log.exists():
+                        weatherstation_parser.clear()
+                        log_data = local_log.read_text(encoding='utf-8', errors='ignore')
+                elif data_source_mode == 'serial' and portapack and portapack.connected and active_portapack_app == 'weather':
+                    log_data = await asyncio.to_thread(safe_serial_read, portapack.read_weatherstation_log)
+                elif data_source_mode == 'gateway' and active_decoder == 'weather':
+                    log_data = None  # Parser fed by weather_decoder
+
+                if log_data is not None and log_data:
+                    for line in log_data.split('\n'):
+                        weatherstation_parser.parse_line(line.strip())
+
+                sensors_list = weatherstation_parser.get_sensors_list(sort_by='last_seen')
+
+                # Build history data per sensor
+                history_data = {}
+                for sensor in sensors_list:
+                    history_data[sensor.sensor_id] = sensor.get_history_data()
+
+                data = {
+                    'timestamp': datetime.now().isoformat(),
+                    'sensor_count': len(sensors_list),
+                    'sensors': [s.to_dict() for s in sensors_list],
+                    'history': history_data
+                }
+
+                message = json.dumps(data)
+                for ws in connected_weatherstation_websockets[:]:
+                    try:
+                        await ws.send_text(message)
+                    except:
+                        if ws in connected_weatherstation_websockets:
+                            connected_weatherstation_websockets.remove(ws)
+
+        except Exception as e:
+            logger.error(f"[ERROR] WeatherStation update loop: {e}")
+
+        await asyncio.sleep(update_interval if data_source_mode in ('replay', 'gateway') else live_update_interval)
+
+# ========== SubGHz Update Loop ==========
+async def subghz_update_loop():
+    """Background task to update SubGHz capture data and broadcast to clients"""
+    global subghz_parser
+
+    while True:
+        try:
+            if connected_subghz_websockets:
+                log_data = ""
+
+                if data_source_mode == 'replay':
+                    local_log = Path(__file__).parent / "logs" / "SUBGHZ" / "SUBGHZ.TXT"
+                    if local_log.exists():
+                        subghz_parser.clear()
+                        log_data = local_log.read_text(encoding='utf-8', errors='ignore')
+                elif data_source_mode == 'serial' and portapack and portapack.connected and active_portapack_app == 'subghzd':
+                    log_data = await asyncio.to_thread(safe_serial_read, portapack.read_subghz_log)
+                elif data_source_mode == 'gateway' and active_decoder == 'subghz':
+                    log_data = None  # Parser fed by subghz_decoder
+
+                if log_data is not None and log_data:
+                    for line in log_data.split('\n'):
+                        subghz_parser.parse_line(line.strip())
+
+                signals_list = subghz_parser.get_signals_list(sort_by='timestamp')
+
+                data = {
+                    'timestamp': datetime.now().isoformat(),
+                    'signals': [sig.to_dict() for sig in signals_list[:100]],
+                    'stats': subghz_parser.get_stats()
+                }
+
+                message = json.dumps(data)
+                for ws in connected_subghz_websockets[:]:
+                    try:
+                        await ws.send_text(message)
+                    except:
+                        if ws in connected_subghz_websockets:
+                            connected_subghz_websockets.remove(ws)
+
+        except Exception as e:
+            logger.error(f"[ERROR] SubGHz update loop: {e}")
+
+        await asyncio.sleep(update_interval if data_source_mode in ('replay', 'gateway') else live_update_interval)
+
+# ========== Recon Update Loop ==========
+async def recon_update_loop():
+    """Background task to update Recon scan data and broadcast to clients"""
+    global recon_parser
+
+    while True:
+        try:
+            if connected_recon_websockets:
+                log_data = ""
+
+                if data_source_mode == 'replay':
+                    local_log = Path(__file__).parent / "logs" / "RECON" / "RECON.TXT"
+                    if local_log.exists():
+                        recon_parser.clear()
+                        log_data = local_log.read_text(encoding='utf-8', errors='ignore')
+                elif data_source_mode == 'serial' and portapack and portapack.connected and active_portapack_app == 'recon':
+                    log_data = await asyncio.to_thread(safe_serial_read, portapack.read_recon_log)
+                elif data_source_mode == 'gateway' and active_decoder == 'recon':
+                    log_data = None  # Parser fed by recon_decoder
+
+                if log_data is not None and log_data:
+                    for line in log_data.split('\n'):
+                        recon_parser.parse_line(line.strip())
+
+                signals_list = recon_parser.get_signals_list(sort_by='signal_strength')
+
+                data = {
+                    'timestamp': datetime.now().isoformat(),
+                    'signals': [sig.to_dict() for sig in signals_list],
+                    'stats': recon_parser.get_stats()
+                }
+
+                message = json.dumps(data)
+                for ws in connected_recon_websockets[:]:
+                    try:
+                        await ws.send_text(message)
+                    except:
+                        if ws in connected_recon_websockets:
+                            connected_recon_websockets.remove(ws)
+
+        except Exception as e:
+            logger.error(f"[ERROR] Recon update loop: {e}")
+
+        await asyncio.sleep(update_interval if data_source_mode in ('replay', 'gateway') else live_update_interval)
 
 # Background task: Push Gateway status/clients/routing to WebSocket clients (Phase 5.1)
 async def gateway_update_loop():
@@ -692,27 +1014,34 @@ async def startup_event():
     else:
         logger.error("[ERROR] Database initialization failed!")
 
-    # Connect to PortaPack
-    if init_portapack():
+    # Connect to PortaPack (non-blocking to avoid hanging async startup)
+    if await asyncio.to_thread(init_portapack):
         logger.info("[OK] PortaPack initialized")
-
-        # Start ADS-B app
-        try:
-            portapack.start_app('adsbrx')
-            logger.info("[OK] ADS-B app started")
-        except Exception as e:
-            logger.warning(f"[WARNING] Could not start ADS-B app: {e}")
+        # NOTE: We do NOT auto-start an app here. The user controls which app
+        # runs on the PortaPack. Use /api/portapack/start_app to switch apps.
 
     # Initialize APRS parser
     global aprs_parser
     aprs_parser = APRSParser()
     logger.info("[OK] APRS parser initialized")
 
+    # Initialize new module parsers
+    global rds_parser, weatherstation_parser, subghz_parser, recon_parser
+    rds_parser = RDSParser()
+    weatherstation_parser = WeatherStationParser()
+    subghz_parser = SubGHzParser()
+    recon_parser = ReconParser()
+    logger.info("[OK] New module parsers initialized (RDS, WeatherStation, SubGHz, Recon)")
+
     # Start background update loops
     asyncio.create_task(aircraft_update_loop())
     asyncio.create_task(aprs_update_loop())
+    asyncio.create_task(rds_update_loop())
+    asyncio.create_task(weatherstation_update_loop())
+    asyncio.create_task(subghz_update_loop())
+    asyncio.create_task(recon_update_loop())
     asyncio.create_task(gateway_update_loop())
-    logger.info("[OK] Background update loops started (ADS-B + APRS + Gateway)")
+    logger.info("[OK] Background update loops started (ADS-B + APRS + RDS + Weather + SubGHz + Recon + Gateway)")
 
     # Start cache cleanup loop
     asyncio.create_task(cache_cleanup_loop())
@@ -721,6 +1050,11 @@ async def startup_event():
 @app.on_event("shutdown")
 async def shutdown_event():
     """Cleanup on shutdown"""
+    # Stop any running Gateway decoder
+    await stop_gateway_decoder()
+    await fm_radio_stop()
+    logger.info("[OK] Gateway decoders stopped")
+
     if portapack and portapack.connected:
         portapack.disconnect()
         logger.info("[OK] PortaPack disconnected")
@@ -741,6 +1075,12 @@ async def get_root():
             </body>
         </html>
         """
+
+@app.get("/radio", response_class=HTMLResponse)
+async def get_fm_radio():
+    """Serve FM Radio player page."""
+    radio_html = Path(__file__).parent / "static" / "fm-radio.html"
+    return HTMLResponse(content=radio_html.read_text())
 
 @app.get("/dashboard", response_class=HTMLResponse)
 async def get_dashboard_root():
@@ -763,6 +1103,11 @@ async def websocket_lookingglass_endpoint(websocket: WebSocket):
     """WebSocket endpoint for Looking Glass (Spectrum Analyzer) - Phase 5.1"""
     await websocket_lookingglass(websocket)
 
+@app.websocket("/ws/fm_audio")
+async def websocket_fm_audio_endpoint(websocket: WebSocket):
+    """WebSocket endpoint for FM radio audio streaming (binary PCM)."""
+    await websocket_fm_audio(websocket)
+
 @app.websocket("/ws/{app_id}")
 async def websocket_app(websocket: WebSocket, app_id: str):
     """WebSocket endpoint routing per app"""
@@ -770,8 +1115,18 @@ async def websocket_app(websocket: WebSocket, app_id: str):
         await websocket_adsb(websocket)
     elif app_id == "aprs":
         await websocket_aprs(websocket)
+    elif app_id == "rds":
+        await websocket_rds(websocket)
+    elif app_id == "weatherstation":
+        await websocket_weatherstation(websocket)
+    elif app_id == "subghz":
+        await websocket_subghz(websocket)
+    elif app_id == "recon":
+        await websocket_recon(websocket)
     elif app_id == "gateway":
         await websocket_gateway(websocket)
+    elif app_id == "fm_audio":
+        await websocket_fm_audio(websocket)
     else:
         await websocket.accept()
         await websocket.send_text(json.dumps({
@@ -809,6 +1164,182 @@ async def websocket_aprs(websocket: WebSocket):
         if websocket in connected_aprs_websockets:
             connected_aprs_websockets.remove(websocket)
         logger.info(f"[OK] WebSocket disconnected (APRS). Total clients: {len(connected_aprs_websockets)}")
+
+async def websocket_rds(websocket: WebSocket):
+    """WebSocket handler for RDS FM Radio app"""
+    await websocket.accept()
+    connected_rds_websockets.append(websocket)
+    logger.info(f"[OK] WebSocket connected (RDS). Total clients: {len(connected_rds_websockets)}")
+
+    try:
+        while True:
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        if websocket in connected_rds_websockets:
+            connected_rds_websockets.remove(websocket)
+        logger.info(f"[OK] WebSocket disconnected (RDS). Total clients: {len(connected_rds_websockets)}")
+
+async def websocket_weatherstation(websocket: WebSocket):
+    """WebSocket handler for WeatherStation app"""
+    await websocket.accept()
+    connected_weatherstation_websockets.append(websocket)
+    logger.info(f"[OK] WebSocket connected (WeatherStation). Total clients: {len(connected_weatherstation_websockets)}")
+
+    try:
+        while True:
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        if websocket in connected_weatherstation_websockets:
+            connected_weatherstation_websockets.remove(websocket)
+        logger.info(f"[OK] WebSocket disconnected (WeatherStation). Total clients: {len(connected_weatherstation_websockets)}")
+
+async def websocket_subghz(websocket: WebSocket):
+    """WebSocket handler for SubGHz app"""
+    await websocket.accept()
+    connected_subghz_websockets.append(websocket)
+    logger.info(f"[OK] WebSocket connected (SubGHz). Total clients: {len(connected_subghz_websockets)}")
+
+    try:
+        while True:
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        if websocket in connected_subghz_websockets:
+            connected_subghz_websockets.remove(websocket)
+        logger.info(f"[OK] WebSocket disconnected (SubGHz). Total clients: {len(connected_subghz_websockets)}")
+
+async def websocket_recon(websocket: WebSocket):
+    """WebSocket handler for Recon Scanner app"""
+    await websocket.accept()
+    connected_recon_websockets.append(websocket)
+    logger.info(f"[OK] WebSocket connected (Recon). Total clients: {len(connected_recon_websockets)}")
+
+    try:
+        while True:
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        if websocket in connected_recon_websockets:
+            connected_recon_websockets.remove(websocket)
+        logger.info(f"[OK] WebSocket disconnected (Recon). Total clients: {len(connected_recon_websockets)}")
+
+async def websocket_fm_audio(websocket: WebSocket):
+    """WebSocket handler for FM radio audio streaming (binary PCM to browser)."""
+    await websocket.accept()
+    connected_fm_audio_websockets.append(websocket)
+    logger.info(f"[FM Radio] Audio WebSocket connected (total: {len(connected_fm_audio_websockets)})")
+
+    # Send initial status
+    await websocket.send_text(json.dumps({
+        'type': 'fm_status',
+        'playing': fm_audio_decoder is not None and fm_audio_decoder.active,
+        'frequency_mhz': fm_audio_decoder.current_frequency_mhz if fm_audio_decoder else 100.0,
+        'audio_rate': fm_audio_decoder.AUDIO_RATE if fm_audio_decoder else 48000,
+    }))
+
+    try:
+        while True:
+            # Receive commands from browser (tune, volume, stop)
+            data = await websocket.receive_text()
+            msg = json.loads(data)
+            action = msg.get('action')
+
+            if action == 'tune':
+                freq_mhz = float(msg.get('frequency_mhz', 100.0))
+                await fm_radio_tune(freq_mhz)
+                await websocket.send_text(json.dumps({
+                    'type': 'fm_status',
+                    'playing': True,
+                    'frequency_mhz': freq_mhz,
+                }))
+
+            elif action == 'stop':
+                await fm_radio_stop()
+                await websocket.send_text(json.dumps({
+                    'type': 'fm_status',
+                    'playing': False,
+                }))
+
+            elif action == 'volume':
+                vol = float(msg.get('volume', 0.7))
+                if fm_audio_decoder:
+                    fm_audio_decoder.volume = max(0.0, min(1.0, vol))
+
+    except WebSocketDisconnect:
+        if websocket in connected_fm_audio_websockets:
+            connected_fm_audio_websockets.remove(websocket)
+        logger.info(f"[FM Radio] Audio WebSocket disconnected (total: {len(connected_fm_audio_websockets)})")
+    except Exception as e:
+        logger.error(f"[FM Radio] WebSocket error: {type(e).__name__}: {e}")
+        if websocket in connected_fm_audio_websockets:
+            connected_fm_audio_websockets.remove(websocket)
+
+
+async def fm_radio_tune(freq_mhz: float):
+    """Start or retune FM radio to a frequency."""
+    global fm_audio_decoder, fm_audio_task, active_decoder, active_decoder_task, data_source_mode
+
+    # If FM decoder is already running, just change frequency (no stop/restart!)
+    if fm_audio_decoder and fm_audio_decoder.active and active_decoder == 'fm_audio':
+        fm_audio_decoder.current_frequency_mhz = freq_mhz
+        await fm_audio_decoder.change_frequency(freq_mhz * 1e6)
+        logger.info(f"[FM Radio] Retuned to {freq_mhz:.1f} MHz (live change)")
+        return
+
+    # Stop any running non-FM decoder (FM radio takes over HackRF)
+    if active_decoder and active_decoder != 'fm_audio':
+        await stop_gateway_decoder()
+        await asyncio.sleep(1.5)
+
+    # Stop existing FM audio if it's in a bad state
+    await fm_radio_stop()
+
+    # Create new FM audio decoder
+    fm_audio_decoder = FMAudioDecoder()
+    fm_audio_decoder.set_frequency_mhz(freq_mhz)
+
+    # Audio callback: broadcast PCM to all connected browser clients
+    async def audio_broadcast(pcm_bytes: bytes):
+        dead = []
+        for ws in connected_fm_audio_websockets:
+            try:
+                await ws.send_bytes(pcm_bytes)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            if ws in connected_fm_audio_websockets:
+                connected_fm_audio_websockets.remove(ws)
+
+    fm_audio_decoder.set_audio_callback(audio_broadcast)
+
+    # Switch to gateway mode
+    data_source_mode = 'gateway'
+    active_decoder = 'fm_audio'
+
+    # Start decoder
+    fm_audio_task = asyncio.create_task(fm_audio_decoder.run(gateway_url))
+    logger.info(f"[FM Radio] Started on {freq_mhz:.1f} MHz")
+
+
+async def fm_radio_stop():
+    """Stop FM radio playback."""
+    global fm_audio_decoder, fm_audio_task, active_decoder
+
+    if fm_audio_decoder and fm_audio_decoder.active:
+        await fm_audio_decoder.stop()
+        await asyncio.sleep(0.5)
+
+    if fm_audio_task and not fm_audio_task.done():
+        fm_audio_task.cancel()
+        try:
+            await asyncio.wait_for(fm_audio_task, timeout=3.0)
+        except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+            pass
+
+    if active_decoder == 'fm_audio':
+        active_decoder = None
+
+    fm_audio_task = None
+    logger.info("[FM Radio] Stopped")
+
 
 async def lookingglass_capture_loop():
     """
@@ -1087,7 +1618,10 @@ async def get_status():
         'connected': portapack.connected if portapack else False,
         'aircraft_count': len(parser.aircraft) if parser else 0,
         'clients': len(connected_websockets),
-        'replay_mode': replay_mode
+        'replay_mode': replay_mode,
+        'data_source_mode': data_source_mode,
+        'active_decoder': active_decoder,
+        'gateway_url': gateway_url
     }
 
 @app.get("/api/v1/apps/registry")
@@ -1101,10 +1635,17 @@ async def get_app_registry():
 
 @app.post("/api/start_app/{app_name}")
 async def start_app(app_name: str):
-    """Start a PortaPack app"""
+    """Start a PortaPack app (thread-safe)"""
     if portapack and portapack.connected:
         try:
-            portapack.start_app(app_name)
+            def _start():
+                with serial_lock:
+                    return portapack.start_app(app_name)
+            result = await asyncio.to_thread(_start)
+            # Track which app is active (so LIVE mode only polls this app's log)
+            global active_portapack_app
+            active_portapack_app = app_name
+            logger.info(f"[OK] PortaPack app switched to: {app_name}")
             return {'status': 'ok', 'app': app_name}
         except Exception as e:
             return {'status': 'error', 'message': str(e)}
@@ -1112,10 +1653,13 @@ async def start_app(app_name: str):
 
 @app.get("/api/apps")
 async def list_apps():
-    """List available apps"""
+    """List available apps (thread-safe)"""
     if portapack and portapack.connected:
         try:
-            apps = portapack.list_apps()
+            def _list():
+                with serial_lock:
+                    return portapack.list_apps()
+            apps = await asyncio.to_thread(_list)
             return {'status': 'ok', 'apps': apps}
         except Exception as e:
             return {'status': 'error', 'message': str(e)}
@@ -1123,11 +1667,156 @@ async def list_apps():
 
 @app.post("/api/replay/toggle")
 async def toggle_replay():
-    """Toggle between LIVE and REPLAY mode"""
-    global replay_mode
+    """Toggle between LIVE and REPLAY mode (legacy endpoint)"""
+    global replay_mode, data_source_mode
     replay_mode = not replay_mode
-    logger.info(f"[OK] Replay mode: {'ENABLED' if replay_mode else 'DISABLED'}")
-    return {'status': 'ok', 'replay_mode': replay_mode}
+    data_source_mode = 'replay' if replay_mode else 'serial'
+    logger.info(f"[OK] Data source mode: {data_source_mode}")
+    return {'status': 'ok', 'replay_mode': replay_mode, 'data_source_mode': data_source_mode}
+
+
+@app.post("/api/mode/{mode}")
+async def set_data_source_mode(mode: str):
+    """
+    Set data source mode: 'replay', 'serial', or 'gateway'.
+
+    - replay: Read from local log files (sample data, no hardware needed)
+    - serial: Read from PortaPack via serial console (Windows setup)
+    - gateway: Decode IQ samples from HackRF via SDR Gateway (recommended)
+    """
+    global data_source_mode, replay_mode
+
+    if mode not in ('replay', 'serial', 'gateway'):
+        return {'status': 'error', 'message': f'Invalid mode: {mode}. Use: replay, serial, gateway'}
+
+    old_mode = data_source_mode
+    data_source_mode = mode
+    replay_mode = (mode == 'replay')
+
+    # Stop decoder if switching away from gateway mode
+    if old_mode == 'gateway' and mode != 'gateway':
+        await stop_gateway_decoder()
+
+    logger.info(f"[OK] Data source mode: {old_mode} → {data_source_mode}")
+    return {
+        'status': 'ok',
+        'data_source_mode': data_source_mode,
+        'replay_mode': replay_mode,
+        'active_decoder': active_decoder
+    }
+
+
+@app.get("/api/mode")
+async def get_data_source_mode():
+    """Get current data source mode and decoder status."""
+    decoder_status = None
+    decoder_instances = {
+        'adsb': adsb_decoder,
+        'rds': rds_decoder,
+        'weather': weather_decoder,
+        'subghz': subghz_decoder,
+        'aprs': aprs_decoder,
+        'recon': recon_decoder,
+    }
+    if active_decoder and decoder_instances.get(active_decoder):
+        decoder_status = decoder_instances[active_decoder].get_status()
+
+    return {
+        'data_source_mode': data_source_mode,
+        'replay_mode': replay_mode,
+        'active_decoder': active_decoder,
+        'decoder_status': decoder_status,
+        'gateway_url': gateway_url,
+        'available_decoders': ['adsb', 'rds', 'weather', 'subghz', 'aprs', 'recon']
+    }
+
+
+@app.post("/api/decoder/start/{decoder_name}")
+async def api_start_decoder(decoder_name: str):
+    """
+    Start a Gateway IQ decoder.
+
+    Automatically switches to gateway mode.
+    Only ONE decoder can run at a time (HackRF is single-channel).
+
+    decoder_name: adsb, rds, weather, subghz, aprs, recon
+    """
+    global data_source_mode, replay_mode
+
+    valid_decoders = ['adsb', 'rds', 'weather', 'subghz', 'aprs', 'recon']
+    if decoder_name not in valid_decoders:
+        return {'status': 'error', 'message': f'Unknown decoder: {decoder_name}. Available: {valid_decoders}'}
+
+    # Switch to gateway mode
+    data_source_mode = 'gateway'
+    replay_mode = False
+
+    # Start the decoder
+    success = await start_gateway_decoder(decoder_name)
+
+    if success:
+        return {
+            'status': 'ok',
+            'decoder': decoder_name,
+            'data_source_mode': data_source_mode,
+            'message': f'{decoder_name} decoder started via Gateway'
+        }
+    else:
+        return {'status': 'error', 'message': f'Failed to start {decoder_name} decoder'}
+
+
+@app.post("/api/decoder/stop")
+async def api_stop_decoder():
+    """Stop the currently running Gateway decoder."""
+    await stop_gateway_decoder()
+    return {
+        'status': 'ok',
+        'active_decoder': active_decoder,
+        'message': 'Decoder stopped'
+    }
+
+
+# ── FM Radio API ─────────────────────────────────────────────────
+
+@app.post("/api/fm/tune/{freq_mhz}")
+async def api_fm_tune(freq_mhz: float):
+    """Tune FM radio to a frequency (87.5-108.0 MHz). Starts playback."""
+    if freq_mhz < 87.5 or freq_mhz > 108.0:
+        return {'status': 'error', 'message': f'Frequency {freq_mhz} MHz out of FM band (87.5-108.0)'}
+
+    await fm_radio_tune(freq_mhz)
+    return {
+        'status': 'ok',
+        'frequency_mhz': freq_mhz,
+        'message': f'FM Radio tuned to {freq_mhz:.1f} MHz',
+        'audio_ws': '/ws/fm_audio',
+    }
+
+@app.post("/api/fm/stop")
+async def api_fm_stop():
+    """Stop FM radio playback."""
+    await fm_radio_stop()
+    return {'status': 'ok', 'message': 'FM Radio stopped'}
+
+@app.get("/api/fm/status")
+async def api_fm_status():
+    """Get FM radio status."""
+    return {
+        'playing': fm_audio_decoder is not None and fm_audio_decoder.active if fm_audio_decoder else False,
+        'frequency_mhz': fm_audio_decoder.current_frequency_mhz if fm_audio_decoder else None,
+        'volume': fm_audio_decoder.volume if fm_audio_decoder else 0.7,
+        'audio_clients': len(connected_fm_audio_websockets),
+        'audio_ws': '/ws/fm_audio',
+    }
+
+@app.post("/api/fm/volume/{level}")
+async def api_fm_volume(level: float):
+    """Set FM radio volume (0.0 - 1.0)."""
+    if fm_audio_decoder:
+        fm_audio_decoder.volume = max(0.0, min(1.0, level))
+        return {'status': 'ok', 'volume': fm_audio_decoder.volume}
+    return {'status': 'error', 'message': 'FM radio not active'}
+
 
 @app.post("/api/replay/download_log")
 async def download_log():
@@ -1278,6 +1967,9 @@ async def health_check():
         },
         'config': {
             'replay_mode': replay_mode,
+            'data_source_mode': data_source_mode,
+            'active_decoder': active_decoder,
+            'gateway_url': gateway_url,
             'update_interval_s': update_interval,
             'port': 5051
         },
@@ -2518,6 +3210,160 @@ async def init_looking_glass_settings(db: Session = Depends(get_db)):
             content={"status": "error", "message": str(e)}
         )
 
+
+# ========== RDS API Endpoints ==========
+
+def _ensure_rds_data():
+    """Load RDS data from log if parser is empty (on-demand for REST API)"""
+    if rds_parser and len(rds_parser.stations) == 0 and replay_mode:
+        local_log = Path(__file__).parent / "logs" / "RDS" / "RDS.TXT"
+        if local_log.exists():
+            for line in local_log.read_text(encoding='utf-8', errors='ignore').split('\n'):
+                rds_parser.parse_line(line.strip())
+
+def _ensure_weather_data():
+    """Load weather data from log if parser is empty"""
+    if weatherstation_parser and len(weatherstation_parser.sensors) == 0 and replay_mode:
+        local_log = Path(__file__).parent / "logs" / "WEATHER" / "WEATHER.TXT"
+        if local_log.exists():
+            for line in local_log.read_text(encoding='utf-8', errors='ignore').split('\n'):
+                weatherstation_parser.parse_line(line.strip())
+
+def _ensure_subghz_data():
+    """Load SubGHz data from log if parser is empty"""
+    if subghz_parser and len(subghz_parser.signals) == 0 and replay_mode:
+        local_log = Path(__file__).parent / "logs" / "SUBGHZ" / "SUBGHZ.TXT"
+        if local_log.exists():
+            for line in local_log.read_text(encoding='utf-8', errors='ignore').split('\n'):
+                subghz_parser.parse_line(line.strip())
+
+def _ensure_recon_data():
+    """Load Recon data from log if parser is empty"""
+    if recon_parser and len(recon_parser.signals) == 0 and replay_mode:
+        local_log = Path(__file__).parent / "logs" / "RECON" / "RECON.TXT"
+        if local_log.exists():
+            for line in local_log.read_text(encoding='utf-8', errors='ignore').split('\n'):
+                recon_parser.parse_line(line.strip())
+
+@app.get("/api/v1/rds/stations")
+async def get_rds_stations():
+    """Get all discovered RDS FM stations"""
+    if not rds_parser:
+        return JSONResponse(content={'status': 'error', 'message': 'RDS parser not initialized'}, status_code=503)
+
+    _ensure_rds_data()
+    stations = rds_parser.get_stations_list(sort_by='frequency')
+    return {
+        'status': 'ok',
+        'station_count': len(stations),
+        'stations': [st.to_dict() for st in stations],
+        'timestamp': datetime.now().isoformat()
+    }
+
+@app.get("/api/v1/rds/station/{frequency}")
+async def get_rds_station(frequency: float):
+    """Get details for a specific RDS station by frequency"""
+    if not rds_parser:
+        return JSONResponse(content={'status': 'error', 'message': 'RDS parser not initialized'}, status_code=503)
+
+    _ensure_rds_data()
+    freq_key = f"{frequency:.1f}"
+    station = rds_parser.stations.get(freq_key)
+    if not station:
+        return JSONResponse(content={'status': 'error', 'message': f'Station at {frequency} MHz not found'}, status_code=404)
+
+    return {'status': 'ok', 'station': station.to_dict()}
+
+# ========== WeatherStation API Endpoints ==========
+
+@app.get("/api/v1/weather/sensors")
+async def get_weather_sensors():
+    """Get all weather sensors and their current readings"""
+    if not weatherstation_parser:
+        return JSONResponse(content={'status': 'error', 'message': 'WeatherStation parser not initialized'}, status_code=503)
+
+    _ensure_weather_data()
+    sensors = weatherstation_parser.get_sensors_list(sort_by='last_seen')
+    return {
+        'status': 'ok',
+        'sensor_count': len(sensors),
+        'sensors': [s.to_dict() for s in sensors],
+        'timestamp': datetime.now().isoformat()
+    }
+
+@app.get("/api/v1/weather/sensor/{sensor_id}/history")
+async def get_weather_history(sensor_id: str):
+    """Get history data for a specific weather sensor"""
+    if not weatherstation_parser:
+        return JSONResponse(content={'status': 'error', 'message': 'WeatherStation parser not initialized'}, status_code=503)
+
+    _ensure_weather_data()
+    sensor = weatherstation_parser.sensors.get(sensor_id)
+    if not sensor:
+        return JSONResponse(content={'status': 'error', 'message': f'Sensor {sensor_id} not found'}, status_code=404)
+
+    return {
+        'status': 'ok',
+        'sensor_id': sensor_id,
+        'history': sensor.get_history_data(),
+        'current': sensor.to_dict()
+    }
+
+# ========== SubGHz API Endpoints ==========
+
+@app.get("/api/v1/subghz/signals")
+async def get_subghz_signals():
+    """Get all captured SubGHz signals"""
+    if not subghz_parser:
+        return JSONResponse(content={'status': 'error', 'message': 'SubGHz parser not initialized'}, status_code=503)
+
+    _ensure_subghz_data()
+    signals = subghz_parser.get_signals_list(sort_by='timestamp')
+    return {
+        'status': 'ok',
+        'signals': [sig.to_dict() for sig in signals[:100]],
+        'stats': subghz_parser.get_stats(),
+        'timestamp': datetime.now().isoformat()
+    }
+
+@app.get("/api/v1/subghz/stats")
+async def get_subghz_stats():
+    """Get SubGHz capture statistics"""
+    if not subghz_parser:
+        return JSONResponse(content={'status': 'error', 'message': 'SubGHz parser not initialized'}, status_code=503)
+
+    _ensure_subghz_data()
+    return {'status': 'ok', 'stats': subghz_parser.get_stats()}
+
+# ========== Recon API Endpoints ==========
+
+@app.get("/api/v1/recon/signals")
+async def get_recon_signals():
+    """Get all discovered signals from frequency scanning"""
+    if not recon_parser:
+        return JSONResponse(content={'status': 'error', 'message': 'Recon parser not initialized'}, status_code=503)
+
+    _ensure_recon_data()
+    signals = recon_parser.get_signals_list(sort_by='signal_strength')
+    return {
+        'status': 'ok',
+        'signals': [sig.to_dict() for sig in signals],
+        'stats': recon_parser.get_stats(),
+        'timestamp': datetime.now().isoformat()
+    }
+
+@app.get("/api/v1/recon/bands")
+async def get_recon_bands():
+    """Get signal activity per frequency band"""
+    if not recon_parser:
+        return JSONResponse(content={'status': 'error', 'message': 'Recon parser not initialized'}, status_code=503)
+
+    _ensure_recon_data()
+    return {
+        'status': 'ok',
+        'band_activity': recon_parser.get_band_activity(),
+        'stats': recon_parser.get_stats()
+    }
 
 # ============================================================================
 # GATEWAY SETTINGS API (Database-First)

@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sub-GHz Dashboard</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: 'Consolas', 'Monaco', monospace; background: #1e1e1e; color: #d4d4d4; overflow: hidden; }
+        .container { display: flex; flex-direction: column; height: 100vh; }
+
+        .controls-bar {
+            background: #252526; padding: 10px 15px; border-bottom: 1px solid #007acc;
+            display: flex; gap: 10px; align-items: center;
+        }
+        .stats { display: flex; gap: 15px; font-size: 12px; flex: 1; flex-wrap: wrap; }
+        .stat { padding: 4px 8px; background: #1e1e1e; border: 1px solid #007acc; border-radius: 3px; }
+        .stat-value { font-weight: bold; color: #4ec9b0; }
+
+        .btn {
+            padding: 6px 12px; background: #2d2d30; border: 2px solid #007acc; color: #569cd6;
+            font-family: 'Consolas', monospace; font-weight: bold; cursor: pointer; border-radius: 3px; font-size: 11px;
+        }
+        .btn:hover { background: #007acc; color: #fff; }
+        .btn-active { background: #007acc; color: #fff; }
+        .btn-danger { border-color: #f48771; color: #f48771; }
+        .btn-danger:hover { background: #f48771; color: #1e1e1e; }
+
+        .content { flex: 1; display: grid; grid-template-columns: 1fr 350px; gap: 10px; padding: 10px; overflow: hidden; }
+        .panel { background: #252526; border: 2px solid #007acc; border-radius: 5px; overflow: hidden; display: flex; flex-direction: column; }
+        .panel-header { background: #2d2d30; padding: 10px; border-bottom: 1px solid #007acc; font-weight: bold; color: #569cd6; display: flex; justify-content: space-between; align-items: center; }
+        .panel-content { flex: 1; overflow: auto; padding: 0; }
+
+        /* Signals table */
+        table { width: 100%; border-collapse: collapse; font-size: 12px; }
+        th { background: #2d2d30; padding: 8px; text-align: left; border-bottom: 1px solid #007acc; color: #569cd6; position: sticky; top: 0; z-index: 1; }
+        td { padding: 6px 8px; border-bottom: 1px solid #3e3e42; }
+        tr:hover { background: #2a2d2e; cursor: pointer; }
+        tr.selected { background: #264f78; }
+
+        .freq { color: #ce9178; font-weight: bold; }
+        .protocol { color: #c586c0; font-weight: bold; }
+        .device-badge {
+            display: inline-block; padding: 2px 6px; border-radius: 3px; font-size: 10px; font-weight: bold;
+        }
+        .badge-car_key { background: #f4877133; color: #f48771; border: 1px solid #f48771; }
+        .badge-remote_control { background: #569cd633; color: #569cd6; border: 1px solid #569cd6; }
+        .badge-doorbell { background: #dcdcaa33; color: #dcdcaa; border: 1px solid #dcdcaa; }
+        .badge-gate_opener { background: #4ec9b033; color: #4ec9b0; border: 1px solid #4ec9b0; }
+        .badge-security_sensor { background: #c586c033; color: #c586c0; border: 1px solid #c586c0; }
+        .badge-weather_sensor { background: #9cdcfe33; color: #9cdcfe; border: 1px solid #9cdcfe; }
+        .badge-home_automation { background: #ce917833; color: #ce9178; border: 1px solid #ce9178; }
+        .badge-unknown { background: #88888833; color: #888; border: 1px solid #888; }
+
+        .rolling-code { color: #f48771; font-weight: bold; font-size: 10px; }
+        .rssi-bar { display: inline-block; height: 10px; border-radius: 2px; min-width: 3px; }
+
+        /* Detail panel */
+        .detail-section { padding: 15px; border-bottom: 1px solid #3e3e42; }
+        .detail-title { color: #569cd6; font-weight: bold; font-size: 11px; margin-bottom: 8px; text-transform: uppercase; }
+        .detail-row { display: flex; justify-content: space-between; padding: 3px 0; font-size: 12px; }
+        .detail-label { color: #888; }
+        .detail-value { color: #4ec9b0; font-weight: bold; }
+
+        .raw-data {
+            font-family: 'Consolas', monospace; font-size: 13px; color: #ce9178;
+            background: #1e1e1e; padding: 10px; border-radius: 4px; word-break: break-all;
+            letter-spacing: 1px; margin-top: 5px;
+        }
+
+        /* Protocol stats */
+        .proto-stats { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px; }
+        .proto-chip {
+            padding: 4px 10px; background: #2d2d30; border: 1px solid #3e3e42; border-radius: 12px;
+            font-size: 11px; color: #c586c0;
+        }
+        .proto-chip-count { color: #4ec9b0; font-weight: bold; margin-left: 4px; }
+
+        .status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; }
+        .status-connected { background: #4ec9b0; box-shadow: 0 0 5px #4ec9b0; }
+        .status-disconnected { background: #f48771; }
+
+        ::-webkit-scrollbar { width: 8px; }
+        ::-webkit-scrollbar-track { background: #1e1e1e; }
+        ::-webkit-scrollbar-thumb { background: #424242; border-radius: 4px; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="controls-bar">
+            <div class="stats">
+                <div class="stat"><span class="status-dot" id="status-dot"></span>Status: <span class="stat-value" id="status">CONNECTING...</span></div>
+                <div class="stat">Captures: <span class="stat-value" id="capture-count">0</span></div>
+                <div class="stat">Protocols: <span class="stat-value" id="protocol-count">0</span></div>
+                <div class="stat">Frequencies: <span class="stat-value" id="freq-count">0</span></div>
+                <div class="stat">Last: <span class="stat-value" id="last-update">--:--:--</span></div>
+            </div>
+            <button class="btn btn-active">REPLAY</button>
+            <button class="btn btn-danger" onclick="clearData()">CLEAR</button>
+        </div>
+
+        <!-- Protocol Stats Bar -->
+        <div class="proto-stats" id="proto-stats"></div>
+
+        <div class="content">
+            <!-- Signal List -->
+            <div class="panel">
+                <div class="panel-header">
+                    CAPTURED SIGNALS
+                    <span style="font-size:11px;color:#888;" id="signal-total">0 signals</span>
+                </div>
+                <div class="panel-content">
+                    <table>
+                        <thead><tr>
+                            <th>ID</th><th>Time</th><th>Freq</th><th>Protocol</th><th>Device</th><th>RSSI</th><th>Rpt</th>
+                        </tr></thead>
+                        <tbody id="signals-tbody">
+                            <tr><td colspan="7" style="text-align:center;color:#888;">Waiting for Sub-GHz signals...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- Signal Detail -->
+            <div class="panel">
+                <div class="panel-header">SIGNAL DETAIL</div>
+                <div class="panel-content" id="detail-panel">
+                    <div class="detail-section" style="text-align:center;color:#888;padding:40px;">
+                        Select a signal to view details
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let ws = null, signals = [], selectedId = null, updateCount = 0;
+
+        function connectWebSocket() {
+            const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+            ws = new WebSocket(`${protocol}//${window.location.host}/ws/subghz`);
+            ws.onopen = () => {
+                document.getElementById('status-dot').className = 'status-dot status-connected';
+                document.getElementById('status').textContent = 'CONNECTED';
+            };
+            ws.onmessage = (e) => updateDashboard(JSON.parse(e.data));
+            ws.onclose = () => {
+                document.getElementById('status-dot').className = 'status-dot status-disconnected';
+                document.getElementById('status').textContent = 'DISCONNECTED';
+                setTimeout(connectWebSocket, 3000);
+            };
+        }
+
+        function updateDashboard(data) {
+            updateCount++;
+            signals = data.signals || [];
+            const stats = data.stats || {};
+
+            document.getElementById('capture-count').textContent = stats.total_captures || signals.length;
+            document.getElementById('protocol-count').textContent = stats.unique_protocols || 0;
+            document.getElementById('freq-count').textContent = stats.unique_frequencies || 0;
+            document.getElementById('last-update').textContent = new Date().toLocaleTimeString();
+            document.getElementById('signal-total').textContent = `${signals.length} signals`;
+
+            // Protocol stats bar
+            const protoDiv = document.getElementById('proto-stats');
+            if (stats.protocols) {
+                protoDiv.innerHTML = Object.entries(stats.protocols)
+                    .sort((a, b) => b[1] - a[1])
+                    .map(([proto, count]) =>
+                        `<span class="proto-chip">${proto}<span class="proto-chip-count">${count}</span></span>`
+                    ).join('');
+            }
+
+            // Signal table
+            const tbody = document.getElementById('signals-tbody');
+            tbody.innerHTML = '';
+
+            if (signals.length === 0) {
+                tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:#888;">Scanning...</td></tr>';
+                return;
+            }
+
+            signals.forEach(sig => {
+                const row = tbody.insertRow();
+                row.style.cursor = 'pointer';
+                row.onclick = () => selectSignal(sig.capture_id);
+                if (sig.capture_id === selectedId) row.className = 'selected';
+
+                const rssi = sig.rssi || -80;
+                const rssiPct = Math.max(0, Math.min(100, (rssi + 80) * 2.5));
+                const rssiColor = rssiPct > 60 ? '#4ec9b0' : rssiPct > 30 ? '#dcdcaa' : '#f48771';
+
+                const deviceType = sig.device_type || 'unknown';
+                const badgeClass = `badge-${deviceType}`;
+                const deviceLabel = (sig.device_name || deviceType).replace(/_/g, ' ');
+
+                const time = sig.timestamp ? new Date(sig.timestamp).toLocaleTimeString() : '--';
+
+                row.innerHTML = `
+                    <td style="color:#4ec9b0;font-weight:bold;font-size:11px;">${sig.capture_id}</td>
+                    <td style="font-size:11px;color:#888;">${time}</td>
+                    <td class="freq">${sig.frequency} MHz</td>
+                    <td class="protocol">${sig.protocol_name || sig.protocol}${sig.rolling_code ? ' <span class="rolling-code">RC</span>' : ''}</td>
+                    <td><span class="device-badge ${badgeClass}">${deviceLabel}</span></td>
+                    <td><div class="rssi-bar" style="width:${rssiPct}px;background:${rssiColor}"></div> ${rssi} dB</td>
+                    <td>${sig.repeat_count || 1}x</td>
+                `;
+            });
+
+            // Update detail if selected
+            if (selectedId) {
+                const sig = signals.find(s => s.capture_id === selectedId);
+                if (sig) showDetail(sig);
+            }
+        }
+
+        function selectSignal(captureId) {
+            selectedId = captureId;
+            document.querySelectorAll('#signals-tbody tr').forEach(row => {
+                const idCell = row.cells[0];
+                row.className = (idCell && idCell.textContent === captureId) ? 'selected' : '';
+            });
+            const sig = signals.find(s => s.capture_id === captureId);
+            if (sig) showDetail(sig);
+        }
+
+        function showDetail(sig) {
+            const panel = document.getElementById('detail-panel');
+            const deviceType = sig.device_type || 'unknown';
+            const badgeClass = `badge-${deviceType}`;
+
+            panel.innerHTML = `
+                <div class="detail-section">
+                    <div class="detail-title">Capture Info</div>
+                    <div class="detail-row"><span class="detail-label">Capture ID</span><span class="detail-value">${sig.capture_id}</span></div>
+                    <div class="detail-row"><span class="detail-label">Timestamp</span><span class="detail-value">${sig.timestamp ? new Date(sig.timestamp).toLocaleString() : '--'}</span></div>
+                    <div class="detail-row"><span class="detail-label">Frequency</span><span class="detail-value">${sig.frequency} MHz</span></div>
+                    <div class="detail-row"><span class="detail-label">Freq Band</span><span class="detail-value">${sig.frequency_label || ''}</span></div>
+                </div>
+                <div class="detail-section">
+                    <div class="detail-title">Protocol</div>
+                    <div class="detail-row"><span class="detail-label">Protocol</span><span class="detail-value" style="color:#c586c0;">${sig.protocol_name || sig.protocol}</span></div>
+                    <div class="detail-row"><span class="detail-label">Description</span><span class="detail-value" style="color:#d4d4d4;">${sig.protocol_desc || '-'}</span></div>
+                    <div class="detail-row"><span class="detail-label">Modulation</span><span class="detail-value">${sig.modulation}</span></div>
+                    <div class="detail-row"><span class="detail-label">Bit Length</span><span class="detail-value">${sig.bit_length} bits</span></div>
+                    ${sig.rolling_code ? '<div class="detail-row"><span class="detail-label">Security</span><span class="detail-value rolling-code">ROLLING CODE</span></div>' : ''}
+                </div>
+                <div class="detail-section">
+                    <div class="detail-title">Device</div>
+                    <div class="detail-row"><span class="detail-label">Type</span><span><span class="device-badge ${badgeClass}">${(sig.device_type || 'unknown').replace(/_/g, ' ')}</span></span></div>
+                    <div class="detail-row"><span class="detail-label">Name</span><span class="detail-value">${sig.device_name || 'Unknown'}</span></div>
+                    <div class="detail-row"><span class="detail-label">RSSI</span><span class="detail-value">${sig.rssi || '--'} dBm</span></div>
+                    <div class="detail-row"><span class="detail-label">Repeats</span><span class="detail-value">${sig.repeat_count || 1}x</span></div>
+                </div>
+                ${sig.raw_data ? `
+                <div class="detail-section">
+                    <div class="detail-title">Raw Data (Hex)</div>
+                    <div class="raw-data">${sig.raw_data}</div>
+                </div>` : ''}
+            `;
+        }
+
+        function clearData() {
+            signals = [];
+            selectedId = null;
+            document.getElementById('signals-tbody').innerHTML = '<tr><td colspan="7" style="text-align:center;color:#888;">Cleared</td></tr>';
+            document.getElementById('detail-panel').innerHTML = '<div class="detail-section" style="text-align:center;color:#888;padding:40px;">Select a signal to view details</div>';
+            document.getElementById('proto-stats').innerHTML = '';
+        }
+
+        connectWebSocket();
+        setInterval(() => { if (ws && ws.readyState === WebSocket.OPEN) ws.send('ping'); }, 30000);
+    </script>
+</body>
+</html>

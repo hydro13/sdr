@@ -1,15 +1,15 @@
 # CLAUDE.md - SDR Project
 
-> **Current Version:** 1.1
+> **Current Version:** 1.2
 > **Last Updated:** 2026-02-16
 
 ---
 
 ## Project Overview
 
-**Claude SDR Control** is an AI-powered Software Defined Radio (SDR) control system with live aircraft tracking and web dashboard capabilities.
+**Claude SDR Control** is an AI-powered Software Defined Radio (SDR) control system with live aircraft tracking, FM radio, weather stations, signal analysis, and web dashboard capabilities.
 
-**Status**: Open-source release - core infrastructure + serial gateway
+**Status**: 8 production apps - ADS-B, APRS, Looking Glass, Gateway, RDS, WeatherStation, SubGHz, Recon
 **Hardware**: PortaPack H2 + HackRF One (1 MHz - 6 GHz SDR transceiver)
 
 ### Robin's 28-Year Dream Realized
@@ -126,8 +126,10 @@ sdr/
 ### Key Files to Know
 
 - **serial-gateway/gateway_service.py** - Serial port gateway (port 5052)
-- **claude-sdr-control/live_aircraft_tracking.py** - Live ADS-B tracking
-- **claude-sdr-control/examples/basic_usage.py** - Usage examples
+- **claude-sdr-control/sdr_web_server.py** - Main FastAPI server (port 5051)
+- **claude-sdr-control/static/unified-dashboard.html** - Unified dashboard UI
+- **claude-sdr-control/src/claude_sdr/parsers/** - All data parsers (adsb, aprs, rds, weatherstation, subghz, recon)
+- **claude-sdr-control/src/claude_sdr/controllers/portapack.py** - PortaPack serial control
 
 ### Critical Rules
 
@@ -140,35 +142,41 @@ sdr/
 
 ## What's Working
 
-### Serial Gateway (Production)
+### Production Apps (8 total)
 
-- Exclusive serial port access with multi-client WebSocket support
-- Command queue with thread-safe serialization
-- Fast button commands (~0.4s, 18x faster than direct serial)
-- App switching (~10.6s consistent)
-- Auto-reconnect on serial errors
+| App | Dashboard | WebSocket | API | Mode |
+| ----- | ----------- | ----------- | ----- | ------ |
+| **ADS-B** | adsb-dashboard.html | /ws/adsb | /api/v1/adsb | LIVE + REPLAY |
+| **APRS-RX** | aprs-rx-dashboard.html | /ws/aprs | /api/v1/aprs | LIVE + REPLAY |
+| **Looking Glass** | embedded | /ws/lookingglass | /api/v1/lookingglass | LIVE |
+| **Gateway** | embedded | /ws/gateway | /api/v1/gateway | LIVE |
+| **RDS** | rds-dashboard.html | /ws/rds | /api/v1/rds | LIVE + REPLAY |
+| **WeatherStation** | weatherstation-dashboard.html | /ws/weatherstation | /api/v1/weather | LIVE + REPLAY |
+| **SubGHz** | subghz-dashboard.html | /ws/subghz | /api/v1/subghz | LIVE + REPLAY |
+| **Recon** | recon-dashboard.html | /ws/recon | /api/v1/recon | LIVE + REPLAY |
 
-### ADS-B Aircraft Tracking (Production)
+### REPLAY Mode (Sample Data)
 
-- Live aircraft tracking with position data
-- Flight track replay with animation (1x/5x/10x speed)
-- WebSocket broadcasts every 2 seconds
-- REPLAY mode for instant playback from local cache
-- LIVE mode for real-time serial monitoring
+All apps with REPLAY mode include sample data in `logs/` for demo without hardware:
 
-### Apps Ready for Development (12 total)
+- `logs/ADSB.TXT` - 110+ aircraft positions
+- `logs/APRS/APRS.TXT` - Amateur radio stations
+- `logs/RDS/RDS.TXT` - 16 Belgian/Dutch/German FM stations with Radio Text
+- `logs/WEATHER/WEATHER.TXT` - 24h weather data from 3 sensors
+- `logs/SUBGHZ/SUBGHZ.TXT` - 200 Sub-GHz signal captures (car keys, remotes, doorbells)
+- `logs/RECON/RECON.TXT` - 21 signals across 9 frequency bands
 
-- **adsb** - Aircraft tracking (PRODUCTION)
-- **aprs-rx/tx** - Amateur radio packet system
-- **looking-glass** - Spectrum analyzer
-- **recon** - Signal reconnaissance
+### LIVE Mode (Hardware)
+
+Requires PortaPack H2 in Normal Mayhem mode. Reads log files from device via serial.
+
+### Apps Planned (5 remaining)
+
+- **aprs-tx** - APRS transmit
 - **sonde** - Weather balloon tracking
-- **weatherstation** - 433/868/915 MHz receivers
 - **btle-rx** - Bluetooth Low Energy
 - **pocsag-tx** - Pager transmit
-- **rds** - FM radio RDS decoder
 - **siggen** - Signal generator
-- **subghz** - Sub-GHz transceiver
 
 ---
 

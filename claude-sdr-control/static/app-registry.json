@@ -69,9 +69,10 @@
       "html": "rds-dashboard.html",
       "api": "/api/v1/rds",
       "ws": "/ws/rds",
-      "status": "planning",
+      "status": "production",
       "order": 6,
-      "portapack_app": "rds"
+      "portapack_app": "rds",
+      "phase": "REPLAY mode working with sample data"
     },
     {
       "id": "sonde",
@@ -91,11 +92,12 @@
       "icon": "🌡️",
       "description": "Weather station decoder",
       "html": "weatherstation-dashboard.html",
-      "api": "/api/v1/weatherstation",
+      "api": "/api/v1/weather",
       "ws": "/ws/weatherstation",
-      "status": "planning",
+      "status": "production",
       "order": 8,
-      "portapack_app": "weatherstation"
+      "portapack_app": "weatherstation",
+      "phase": "REPLAY mode working with sample data"
     },
     {
       "id": "siggen",
@@ -130,9 +132,10 @@
       "html": "recon-dashboard.html",
       "api": "/api/v1/recon",
       "ws": "/ws/recon",
-      "status": "planning",
+      "status": "production",
       "order": 11,
-      "portapack_app": "recon"
+      "portapack_app": "recon",
+      "phase": "REPLAY mode working with sample data"
     },
     {
       "id": "subghz",
@@ -142,9 +145,10 @@
       "html": "subghz-dashboard.html",
       "api": "/api/v1/subghz",
       "ws": "/ws/subghz",
-      "status": "planning",
+      "status": "production",
       "order": 12,
-      "portapack_app": "subghz"
+      "portapack_app": "subghz",
+      "phase": "REPLAY mode working with sample data"
     },
     {
       "id": "gateway",

@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Recon Scanner Dashboard</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: 'Consolas', 'Monaco', monospace; background: #1e1e1e; color: #d4d4d4; overflow: hidden; }
+        .container { display: flex; flex-direction: column; height: 100vh; }
+
+        .controls-bar {
+            background: #252526; padding: 10px 15px; border-bottom: 1px solid #007acc;
+            display: flex; gap: 10px; align-items: center;
+        }
+        .stats { display: flex; gap: 15px; font-size: 12px; flex: 1; flex-wrap: wrap; }
+        .stat { padding: 4px 8px; background: #1e1e1e; border: 1px solid #007acc; border-radius: 3px; }
+        .stat-value { font-weight: bold; color: #4ec9b0; }
+
+        .btn {
+            padding: 6px 12px; background: #2d2d30; border: 2px solid #007acc; color: #569cd6;
+            font-family: 'Consolas', monospace; font-weight: bold; cursor: pointer; border-radius: 3px; font-size: 11px;
+        }
+        .btn:hover { background: #007acc; color: #fff; }
+        .btn-active { background: #007acc; color: #fff; }
+        .btn-danger { border-color: #f48771; color: #f48771; }
+        .btn-danger:hover { background: #f48771; color: #1e1e1e; }
+
+        /* Scan progress bar */
+        .scan-bar { background: #252526; padding: 8px 15px; border-bottom: 1px solid #3e3e42; display: flex; align-items: center; gap: 10px; }
+        .scan-progress-bg { flex: 1; height: 6px; background: #3e3e42; border-radius: 3px; overflow: hidden; }
+        .scan-progress-fill { height: 100%; background: linear-gradient(90deg, #007acc, #4ec9b0); border-radius: 3px; transition: width 0.3s; width: 0%; }
+        .scan-freq { font-size: 12px; color: #ce9178; min-width: 80px; text-align: right; }
+        .scan-label { font-size: 11px; color: #569cd6; }
+
+        .content { flex: 1; display: grid; grid-template-columns: 280px 1fr; gap: 10px; padding: 10px; overflow: hidden; }
+        .panel { background: #252526; border: 2px solid #007acc; border-radius: 5px; overflow: hidden; display: flex; flex-direction: column; }
+        .panel-header { background: #2d2d30; padding: 10px; border-bottom: 1px solid #007acc; font-weight: bold; color: #569cd6; }
+        .panel-content { flex: 1; overflow: auto; padding: 0; }
+
+        /* Band list */
+        .band-item {
+            padding: 8px 12px; border-bottom: 1px solid #3e3e42; cursor: pointer;
+            display: flex; justify-content: space-between; align-items: center;
+        }
+        .band-item:hover { background: #2a2d2e; }
+        .band-item.active { background: #264f78; border-left: 3px solid #007acc; }
+        .band-name { color: #569cd6; font-weight: bold; font-size: 12px; }
+        .band-range { color: #888; font-size: 10px; }
+        .band-count {
+            background: #007acc; color: #fff; padding: 2px 8px; border-radius: 10px; font-size: 10px; font-weight: bold;
+        }
+        .band-count-zero { background: #3e3e42; color: #888; }
+
+        /* Signal table */
+        table { width: 100%; border-collapse: collapse; font-size: 12px; }
+        th { background: #2d2d30; padding: 8px; text-align: left; border-bottom: 1px solid #007acc; color: #569cd6; position: sticky; top: 0; z-index: 1; }
+        td { padding: 6px 8px; border-bottom: 1px solid #3e3e42; }
+        tr:hover { background: #2a2d2e; }
+
+        .freq { color: #ce9178; font-weight: bold; }
+        .mod-badge {
+            display: inline-block; padding: 1px 5px; border-radius: 3px; font-size: 10px; font-weight: bold;
+        }
+        .mod-WFM { background: #4ec9b033; color: #4ec9b0; border: 1px solid #4ec9b0; }
+        .mod-NFM { background: #569cd633; color: #569cd6; border: 1px solid #569cd6; }
+        .mod-AM { background: #dcdcaa33; color: #dcdcaa; border: 1px solid #dcdcaa; }
+        .mod-OOK { background: #c586c033; color: #c586c0; border: 1px solid #c586c0; }
+        .mod-FSK { background: #ce917833; color: #ce9178; border: 1px solid #ce9178; }
+        .mod-GFSK { background: #ce917833; color: #ce9178; border: 1px solid #ce9178; }
+        .mod-GMSK { background: #f4877133; color: #f48771; border: 1px solid #f48771; }
+        .mod-PPM { background: #9cdcfe33; color: #9cdcfe; border: 1px solid #9cdcfe; }
+
+        .signal-bar { display: inline-block; height: 10px; border-radius: 2px; min-width: 3px; }
+        .sparkline { display: inline-block; }
+        .sparkline-bar { display: inline-block; width: 2px; margin-right: 1px; background: #4ec9b0; vertical-align: bottom; }
+
+        .hit-count { color: #dcdcaa; font-weight: bold; }
+        .active-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 4px; }
+        .active-yes { background: #4ec9b0; box-shadow: 0 0 4px #4ec9b0; }
+        .active-no { background: #3e3e42; }
+
+        .status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; }
+        .status-connected { background: #4ec9b0; box-shadow: 0 0 5px #4ec9b0; }
+        .status-disconnected { background: #f48771; }
+
+        ::-webkit-scrollbar { width: 8px; }
+        ::-webkit-scrollbar-track { background: #1e1e1e; }
+        ::-webkit-scrollbar-thumb { background: #424242; border-radius: 4px; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="controls-bar">
+            <div class="stats">
+                <div class="stat"><span class="status-dot" id="status-dot"></span>Status: <span class="stat-value" id="status">CONNECTING...</span></div>
+                <div class="stat">Signals: <span class="stat-value" id="signal-count">0</span></div>
+                <div class="stat">Active: <span class="stat-value" id="active-count">0</span></div>
+                <div class="stat">Bands: <span class="stat-value" id="band-count">0</span></div>
+                <div class="stat">Last: <span class="stat-value" id="last-update">--:--:--</span></div>
+            </div>
+            <button class="btn btn-active">REPLAY</button>
+            <button class="btn btn-danger" onclick="clearSignals()">CLEAR</button>
+        </div>
+
+        <!-- Scan Progress -->
+        <div class="scan-bar" id="scan-bar" style="display:none;">
+            <span class="scan-label">SCANNING</span>
+            <div class="scan-progress-bg">
+                <div class="scan-progress-fill" id="scan-progress"></div>
+            </div>
+            <span class="scan-freq" id="scan-freq">-- MHz</span>
+            <span class="scan-label" id="scan-pct">0%</span>
+        </div>
+
+        <div class="content">
+            <!-- Band List -->
+            <div class="panel">
+                <div class="panel-header">FREQUENCY BANDS</div>
+                <div class="panel-content" id="band-list"></div>
+            </div>
+
+            <!-- Signals Table -->
+            <div class="panel">
+                <div class="panel-header" id="signals-header">FOUND SIGNALS</div>
+                <div class="panel-content">
+                    <table>
+                        <thead><tr>
+                            <th></th><th>Frequency</th><th>dBm</th><th>Mod</th><th>Description</th><th>Band</th><th>Hits</th><th>History</th>
+                        </tr></thead>
+                        <tbody id="signals-tbody">
+                            <tr><td colspan="8" style="text-align:center;color:#888;">Waiting for scan results...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let ws = null, updateCount = 0, allSignals = [], bandActivity = [], filterBand = null;
+
+        const BANDS = [
+            { name: 'All Signals', start: 0, end: 99999, filter: null },
+            { name: 'VHF Low', start: 30.0, end: 88.0 },
+            { name: 'FM Broadcast', start: 88.0, end: 108.0 },
+            { name: 'Airband', start: 108.0, end: 137.0 },
+            { name: '2m Ham', start: 144.0, end: 148.0 },
+            { name: 'Marine VHF', start: 156.0, end: 162.0 },
+            { name: 'Weather', start: 162.4, end: 162.6 },
+            { name: 'ISM 433', start: 433.0, end: 434.8 },
+            { name: 'PMR446', start: 446.0, end: 446.2 },
+            { name: '70cm Ham', start: 430.0, end: 440.0 },
+            { name: 'ISM 868', start: 868.0, end: 870.0 },
+            { name: 'GSM 900', start: 935.0, end: 960.0 },
+            { name: 'ADS-B', start: 1090.0, end: 1090.0 },
+        ];
+
+        function connectWebSocket() {
+            const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+            ws = new WebSocket(`${protocol}//${window.location.host}/ws/recon`);
+            ws.onopen = () => {
+                document.getElementById('status-dot').className = 'status-dot status-connected';
+                document.getElementById('status').textContent = 'CONNECTED';
+            };
+            ws.onmessage = (e) => updateDashboard(JSON.parse(e.data));
+            ws.onclose = () => {
+                document.getElementById('status-dot').className = 'status-dot status-disconnected';
+                document.getElementById('status').textContent = 'DISCONNECTED';
+                setTimeout(connectWebSocket, 3000);
+            };
+        }
+
+        function updateDashboard(data) {
+            updateCount++;
+            allSignals = data.signals || [];
+            const stats = data.stats || {};
+            bandActivity = stats.band_activity || [];
+
+            document.getElementById('signal-count').textContent = stats.total_signals || allSignals.length;
+            document.getElementById('active-count').textContent = stats.active_signals || 0;
+            document.getElementById('band-count').textContent = bandActivity.length;
+            document.getElementById('last-update').textContent = new Date().toLocaleTimeString();
+
+            // Scan progress
+            if (stats.scan_range) {
+                const sr = stats.scan_range;
+                document.getElementById('scan-bar').style.display = 'flex';
+                document.getElementById('scan-progress').style.width = sr.progress + '%';
+                document.getElementById('scan-freq').textContent = (sr.current_freq || 0).toFixed(1) + ' MHz';
+                document.getElementById('scan-pct').textContent = Math.round(sr.progress) + '%';
+            }
+
+            updateBandList();
+            updateSignalTable();
+        }
+
+        function updateBandList() {
+            const list = document.getElementById('band-list');
+            list.innerHTML = '';
+
+            // Count signals per band
+            const bandCounts = {};
+            allSignals.forEach(sig => {
+                const band = sig.band_name || 'Other';
+                bandCounts[band] = (bandCounts[band] || 0) + 1;
+            });
+
+            BANDS.forEach(band => {
+                const count = band.filter === null
+                    ? allSignals.length
+                    : (bandCounts[band.name] || 0);
+
+                const item = document.createElement('div');
+                item.className = 'band-item' + (filterBand === band.name ? ' active' : '');
+                item.onclick = () => {
+                    filterBand = band.filter === null ? null : band.name;
+                    updateBandList();
+                    updateSignalTable();
+                };
+
+                item.innerHTML = `
+                    <div>
+                        <div class="band-name">${band.name}</div>
+                        ${band.filter !== null ? `<div class="band-range">${band.start.toFixed(1)} - ${band.end.toFixed(1)} MHz</div>` : ''}
+                    </div>
+                    <span class="band-count ${count === 0 ? 'band-count-zero' : ''}">${count}</span>
+                `;
+                list.appendChild(item);
+            });
+        }
+
+        function updateSignalTable() {
+            const tbody = document.getElementById('signals-tbody');
+            tbody.innerHTML = '';
+
+            let filtered = allSignals;
+            if (filterBand) {
+                filtered = allSignals.filter(s => s.band_name === filterBand);
+            }
+
+            document.getElementById('signals-header').textContent = filterBand
+                ? `${filterBand} - ${filtered.length} SIGNALS`
+                : `ALL SIGNALS - ${filtered.length}`;
+
+            if (filtered.length === 0) {
+                tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:#888;">No signals in this band</td></tr>';
+                return;
+            }
+
+            filtered.forEach(sig => {
+                const row = tbody.insertRow();
+                const strength = sig.signal_strength || -80;
+                const strengthPct = Math.max(0, Math.min(100, (strength + 80) * 2.5));
+                const strengthColor = strengthPct > 60 ? '#4ec9b0' : strengthPct > 30 ? '#dcdcaa' : '#f48771';
+                const mod = sig.modulation || 'UNK';
+
+                // Sparkline from strength history
+                let sparkline = '';
+                if (sig.strength_history && sig.strength_history.length > 1) {
+                    const maxH = 16;
+                    const minVal = Math.min(...sig.strength_history);
+                    const maxVal = Math.max(...sig.strength_history);
+                    const range = maxVal - minVal || 1;
+                    sparkline = '<span class="sparkline">' + sig.strength_history.slice(-20).map(v => {
+                        const h = Math.max(2, ((v - minVal) / range) * maxH);
+                        return `<span class="sparkline-bar" style="height:${h}px;"></span>`;
+                    }).join('') + '</span>';
+                }
+
+                row.innerHTML = `
+                    <td><span class="active-dot ${sig.active ? 'active-yes' : 'active-no'}"></span></td>
+                    <td class="freq">${sig.frequency.toFixed(3)} MHz</td>
+                    <td><div class="signal-bar" style="width:${strengthPct}px;background:${strengthColor}"></div> ${strength.toFixed(0)}</td>
+                    <td><span class="mod-badge mod-${mod}">${mod}</span></td>
+                    <td>${sig.description || '-'}</td>
+                    <td style="color:#569cd6;font-size:11px;">${sig.band_name || 'Other'}</td>
+                    <td class="hit-count">${sig.hit_count || 1}</td>
+                    <td>${sparkline}</td>
+                `;
+            });
+        }
+
+        function clearSignals() {
+            allSignals = [];
+            bandActivity = [];
+            filterBand = null;
+            updateBandList();
+            updateSignalTable();
+        }
+
+        // Init band list on load
+        updateBandList();
+        connectWebSocket();
+        setInterval(() => { if (ws && ws.readyState === WebSocket.OPEN) ws.send('ping'); }, 30000);
+    </script>
+</body>
+</html>

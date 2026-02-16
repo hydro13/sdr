@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>RDS FM Radio Dashboard</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: 'Consolas', 'Monaco', monospace; background: #1e1e1e; color: #d4d4d4; overflow: hidden; }
+        .container { display: flex; flex-direction: column; height: 100vh; }
+
+        .controls-bar {
+            background: #252526; padding: 10px 15px; border-bottom: 1px solid #007acc;
+            display: flex; gap: 10px; align-items: center;
+        }
+        .stats { display: flex; gap: 15px; font-size: 12px; flex: 1; }
+        .stat { padding: 4px 8px; background: #1e1e1e; border: 1px solid #007acc; border-radius: 3px; }
+        .stat-value { font-weight: bold; color: #4ec9b0; }
+
+        .btn {
+            padding: 6px 12px; background: #2d2d30; border: 2px solid #007acc; color: #569cd6;
+            font-family: 'Consolas', monospace; font-weight: bold; cursor: pointer; border-radius: 3px;
+            font-size: 11px; transition: all 0.2s;
+        }
+        .btn:hover { background: #007acc; color: #fff; }
+        .btn-active { background: #007acc; color: #fff; }
+        .btn-danger { border-color: #f48771; color: #f48771; }
+        .btn-danger:hover { background: #f48771; color: #1e1e1e; }
+
+        .content { flex: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 10px; overflow: hidden; }
+        .panel { background: #252526; border: 2px solid #007acc; border-radius: 5px; overflow: hidden; display: flex; flex-direction: column; }
+        .panel-header { background: #2d2d30; padding: 10px; border-bottom: 1px solid #007acc; font-weight: bold; color: #569cd6; }
+        .panel-content { flex: 1; overflow: auto; padding: 10px; }
+
+        /* Station list */
+        table { width: 100%; border-collapse: collapse; font-size: 12px; }
+        th { background: #2d2d30; padding: 8px; text-align: left; border-bottom: 1px solid #007acc; color: #569cd6; position: sticky; top: 0; }
+        td { padding: 6px 8px; border-bottom: 1px solid #3e3e42; }
+        tr:hover { background: #2a2d2e; }
+        tr.selected { background: #264f78; }
+
+        .freq { color: #ce9178; font-weight: bold; }
+        .ps-name { color: #4ec9b0; font-weight: bold; font-size: 14px; letter-spacing: 1px; }
+        .pty { color: #c586c0; }
+        .signal-bar { display: inline-block; height: 10px; background: #4ec9b0; border-radius: 2px; min-width: 3px; }
+
+        /* Now Playing panel */
+        .now-playing {
+            background: #1e1e1e; border: 2px solid #4ec9b0; border-radius: 8px;
+            padding: 20px; margin-bottom: 15px; text-align: center;
+        }
+        .np-freq { font-size: 48px; color: #ce9178; font-weight: bold; }
+        .np-unit { font-size: 18px; color: #888; }
+        .np-name { font-size: 32px; color: #4ec9b0; margin: 10px 0; letter-spacing: 3px; font-weight: bold; }
+        .np-pty { font-size: 14px; color: #c586c0; margin-bottom: 8px; }
+        .np-rt {
+            font-size: 16px; color: #9cdcfe; padding: 10px; background: #2d2d30; border-radius: 4px;
+            min-height: 30px; margin-top: 10px; overflow: hidden; white-space: nowrap;
+        }
+        .np-rt-scroll { display: inline-block; animation: scroll-rt 15s linear infinite; }
+        @keyframes scroll-rt { 0% { transform: translateX(100%); } 100% { transform: translateX(-100%); } }
+
+        .np-flags { display: flex; gap: 10px; justify-content: center; margin-top: 10px; }
+        .np-flag {
+            padding: 3px 8px; border-radius: 3px; font-size: 11px; font-weight: bold;
+            background: #2d2d30; border: 1px solid #3e3e42;
+        }
+        .np-flag.active { background: #007acc; border-color: #007acc; color: #fff; }
+
+        /* RT History */
+        .rt-history { font-size: 12px; }
+        .rt-item { padding: 4px 8px; border-bottom: 1px solid #3e3e42; color: #9cdcfe; }
+
+        /* AF list */
+        .af-freq { display: inline-block; padding: 2px 6px; background: #2d2d30; border: 1px solid #569cd6; border-radius: 3px; margin: 2px; font-size: 11px; color: #ce9178; cursor: pointer; }
+        .af-freq:hover { background: #569cd6; color: #fff; }
+
+        .status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; }
+        .status-connected { background: #4ec9b0; box-shadow: 0 0 5px #4ec9b0; }
+        .status-disconnected { background: #f48771; }
+
+        ::-webkit-scrollbar { width: 8px; }
+        ::-webkit-scrollbar-track { background: #1e1e1e; }
+        ::-webkit-scrollbar-thumb { background: #424242; border-radius: 4px; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="controls-bar">
+            <div class="stats">
+                <div class="stat"><span class="status-dot" id="status-dot"></span>Status: <span class="stat-value" id="status">CONNECTING...</span></div>
+                <div class="stat">Stations: <span class="stat-value" id="station-count">0</span></div>
+                <div class="stat">Updates: <span class="stat-value" id="update-count">0</span></div>
+                <div class="stat">Last: <span class="stat-value" id="last-update">--:--:--</span></div>
+            </div>
+            <button class="btn btn-active" id="btn-replay">REPLAY</button>
+            <button class="btn btn-danger" onclick="clearData()">CLEAR</button>
+        </div>
+
+        <div class="content">
+            <!-- Station List -->
+            <div class="panel">
+                <div class="panel-header">FM STATIONS</div>
+                <div class="panel-content">
+                    <table>
+                        <thead><tr>
+                            <th>MHz</th><th>Station</th><th>Genre</th><th>Signal</th><th>ST</th><th>TP</th>
+                        </tr></thead>
+                        <tbody id="stations-tbody">
+                            <tr><td colspan="6" style="text-align:center;color:#888;">Scanning FM band...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- Now Playing + Details -->
+            <div class="panel">
+                <div class="panel-header">NOW PLAYING</div>
+                <div class="panel-content">
+                    <div class="now-playing" id="now-playing">
+                        <div class="np-freq" id="np-freq">--.-<span class="np-unit"> MHz</span></div>
+                        <div class="np-name" id="np-name">--------</div>
+                        <div class="np-pty" id="np-pty">No station selected</div>
+                        <div class="np-rt" id="np-rt">
+                            <span class="np-rt-scroll" id="np-rt-text">Select a station from the list...</span>
+                        </div>
+                        <div class="np-flags">
+                            <span class="np-flag" id="flag-stereo">STEREO</span>
+                            <span class="np-flag" id="flag-tp">TP</span>
+                            <span class="np-flag" id="flag-ta">TA</span>
+                            <span class="np-flag" id="flag-music">MUSIC</span>
+                        </div>
+                    </div>
+
+                    <div style="margin-bottom: 10px;">
+                        <strong style="color: #569cd6;">Alternative Frequencies:</strong>
+                        <div id="af-list" style="margin-top: 5px;">--</div>
+                    </div>
+
+                    <div>
+                        <strong style="color: #569cd6;">Radio Text History:</strong>
+                        <div class="rt-history" id="rt-history">
+                            <div class="rt-item" style="color: #888;">Waiting for RDS data...</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let ws = null;
+        let stations = [];
+        let selectedFreq = null;
+        let updateCount = 0;
+
+        function connectWebSocket() {
+            const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+            ws = new WebSocket(`${protocol}//${window.location.host}/ws/rds`);
+
+            ws.onopen = () => {
+                document.getElementById('status-dot').className = 'status-dot status-connected';
+                document.getElementById('status').textContent = 'CONNECTED';
+            };
+            ws.onmessage = (e) => updateDashboard(JSON.parse(e.data));
+            ws.onerror = () => {};
+            ws.onclose = () => {
+                document.getElementById('status-dot').className = 'status-dot status-disconnected';
+                document.getElementById('status').textContent = 'DISCONNECTED';
+                setTimeout(connectWebSocket, 3000);
+            };
+        }
+
+        function updateDashboard(data) {
+            updateCount++;
+            stations = data.stations || [];
+            document.getElementById('station-count').textContent = data.station_count || stations.length;
+            document.getElementById('update-count').textContent = updateCount;
+            document.getElementById('last-update').textContent = new Date().toLocaleTimeString();
+
+            const tbody = document.getElementById('stations-tbody');
+            tbody.innerHTML = '';
+
+            if (stations.length === 0) {
+                tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#888;">Scanning...</td></tr>';
+                return;
+            }
+
+            stations.forEach(st => {
+                const row = tbody.insertRow();
+                row.style.cursor = 'pointer';
+                row.onclick = () => selectStation(st.frequency);
+                if (st.frequency === selectedFreq) row.className = 'selected';
+
+                const signalPct = Math.max(0, Math.min(100, (st.signal_strength + 80) * 2.5));
+                const signalColor = signalPct > 60 ? '#4ec9b0' : signalPct > 30 ? '#dcdcaa' : '#f48771';
+
+                row.innerHTML = `
+                    <td class="freq">${st.frequency.toFixed(1)}</td>
+                    <td class="ps-name">${st.ps_name || '--------'}</td>
+                    <td class="pty">${st.pty_name || 'None'}</td>
+                    <td><div class="signal-bar" style="width:${signalPct}px;background:${signalColor}"></div> ${Math.round(st.signal_strength)} dB</td>
+                    <td>${st.stereo ? '🔊' : '📢'}</td>
+                    <td>${st.tp ? '🚗' : ''}</td>
+                `;
+            });
+
+            // Auto-select first station if none selected
+            if (!selectedFreq && stations.length > 0) selectStation(stations[0].frequency);
+
+            // Update selected station details
+            if (selectedFreq) {
+                const st = stations.find(s => s.frequency === selectedFreq);
+                if (st) updateNowPlaying(st);
+            }
+        }
+
+        function selectStation(freq) {
+            selectedFreq = freq;
+            document.querySelectorAll('#stations-tbody tr').forEach(row => {
+                const freqCell = row.cells[0];
+                if (freqCell && parseFloat(freqCell.textContent) === freq) {
+                    row.className = 'selected';
+                } else {
+                    row.className = '';
+                }
+            });
+            const st = stations.find(s => s.frequency === freq);
+            if (st) updateNowPlaying(st);
+        }
+
+        function updateNowPlaying(st) {
+            document.getElementById('np-freq').innerHTML = `${st.frequency.toFixed(1)}<span class="np-unit"> MHz</span>`;
+            document.getElementById('np-name').textContent = st.ps_name || '--------';
+            document.getElementById('np-pty').textContent = st.pty_name || 'Unknown';
+
+            const rtText = document.getElementById('np-rt-text');
+            if (st.radio_text) {
+                rtText.textContent = st.radio_text;
+                rtText.style.animation = st.radio_text.length > 40 ? 'scroll-rt 15s linear infinite' : 'none';
+            }
+
+            document.getElementById('flag-stereo').className = 'np-flag' + (st.stereo ? ' active' : '');
+            document.getElementById('flag-tp').className = 'np-flag' + (st.tp ? ' active' : '');
+            document.getElementById('flag-ta').className = 'np-flag' + (st.ta ? ' active' : '');
+            document.getElementById('flag-music').className = 'np-flag' + (st.music_speech ? ' active' : '');
+
+            // AF list
+            const afDiv = document.getElementById('af-list');
+            if (st.af_list && st.af_list.length > 0) {
+                afDiv.innerHTML = st.af_list.map(f =>
+                    `<span class="af-freq" onclick="selectStation(${f})">${f.toFixed(1)} MHz</span>`
+                ).join('');
+            } else {
+                afDiv.textContent = 'No alternative frequencies';
+            }
+
+            // RT History
+            const rtHistory = document.getElementById('rt-history');
+            if (st.rt_history && st.rt_history.length > 0) {
+                rtHistory.innerHTML = st.rt_history.map(rt =>
+                    `<div class="rt-item">${rt}</div>`
+                ).join('');
+            }
+        }
+
+        function clearData() {
+            stations = [];
+            selectedFreq = null;
+            document.getElementById('stations-tbody').innerHTML = '<tr><td colspan="6" style="text-align:center;color:#888;">Cleared</td></tr>';
+            document.getElementById('np-freq').innerHTML = '--.-<span class="np-unit"> MHz</span>';
+            document.getElementById('np-name').textContent = '--------';
+            document.getElementById('np-pty').textContent = 'No station selected';
+            document.getElementById('np-rt-text').textContent = 'Cleared...';
+        }
+
+        connectWebSocket();
+        setInterval(() => { if (ws && ws.readyState === WebSocket.OPEN) ws.send('ping'); }, 30000);
+    </script>
+</body>
+</html>

@@ -1,0 +1,684 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>FM Radio - HackRF SDR</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: 'Consolas', 'Monaco', monospace; background: #1a1a2e; color: #d4d4d4; overflow: hidden; }
+        .container { display: flex; flex-direction: column; height: 100vh; align-items: center; justify-content: center; }
+
+        /* Radio body */
+        .radio {
+            background: linear-gradient(145deg, #16213e, #1a1a2e);
+            border: 2px solid #0f3460;
+            border-radius: 20px;
+            padding: 40px;
+            width: 700px;
+            box-shadow: 0 20px 60px rgba(0,0,0,0.5), inset 0 1px 0 rgba(255,255,255,0.05);
+        }
+
+        .radio-title {
+            text-align: center;
+            font-size: 12px;
+            color: #536390;
+            letter-spacing: 4px;
+            text-transform: uppercase;
+            margin-bottom: 20px;
+        }
+
+        /* Frequency display */
+        .freq-display {
+            background: #0a0a1a;
+            border: 2px solid #0f3460;
+            border-radius: 12px;
+            padding: 20px;
+            text-align: center;
+            margin-bottom: 25px;
+            position: relative;
+            overflow: hidden;
+        }
+        .freq-display::before {
+            content: '';
+            position: absolute; top: 0; left: 0; right: 0; bottom: 0;
+            background: linear-gradient(180deg, rgba(15,52,96,0.1) 0%, transparent 50%);
+            pointer-events: none;
+        }
+        .freq-value {
+            font-size: 72px;
+            font-weight: bold;
+            color: #e94560;
+            text-shadow: 0 0 20px rgba(233,69,96,0.5);
+            letter-spacing: 2px;
+        }
+        .freq-unit { font-size: 24px; color: #536390; margin-left: 8px; }
+        .freq-label { font-size: 13px; color: #536390; margin-top: 5px; }
+        .status-indicator {
+            position: absolute; top: 15px; right: 15px;
+            width: 10px; height: 10px; border-radius: 50%;
+            background: #333;
+            transition: all 0.3s;
+        }
+        .status-indicator.connected {
+            background: #f0ad4e;
+        }
+        .status-indicator.playing {
+            background: #4ec9b0;
+            box-shadow: 0 0 10px #4ec9b0;
+            animation: pulse 2s infinite;
+        }
+        @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.5; } }
+
+        /* Dial / slider */
+        .tuner {
+            margin: 20px 0;
+            position: relative;
+        }
+        .tuner-labels {
+            display: flex;
+            justify-content: space-between;
+            font-size: 11px;
+            color: #536390;
+            padding: 0 5px;
+            margin-bottom: 8px;
+        }
+        .tuner-slider {
+            -webkit-appearance: none;
+            width: 100%;
+            height: 6px;
+            background: linear-gradient(90deg, #0f3460, #e94560, #0f3460);
+            border-radius: 3px;
+            outline: none;
+            cursor: pointer;
+        }
+        .tuner-slider::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            width: 24px; height: 24px;
+            background: #e94560;
+            border: 3px solid #fff;
+            border-radius: 50%;
+            cursor: grab;
+            box-shadow: 0 0 15px rgba(233,69,96,0.5);
+            transition: transform 0.1s;
+        }
+        .tuner-slider::-webkit-slider-thumb:active {
+            transform: scale(1.2);
+            cursor: grabbing;
+        }
+
+        /* Preset buttons */
+        .presets {
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
+            justify-content: center;
+            margin: 20px 0;
+        }
+        .preset-btn {
+            padding: 8px 14px;
+            background: #16213e;
+            border: 1px solid #0f3460;
+            border-radius: 6px;
+            color: #536390;
+            font-family: 'Consolas', monospace;
+            font-size: 12px;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+        .preset-btn:hover { border-color: #e94560; color: #e94560; }
+        .preset-btn.active { background: #e94560; color: #fff; border-color: #e94560; }
+
+        /* Controls row */
+        .controls {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 20px;
+            margin-top: 15px;
+        }
+        .play-btn {
+            width: 60px; height: 60px;
+            border-radius: 50%;
+            border: 3px solid #e94560;
+            background: transparent;
+            color: #e94560;
+            font-size: 24px;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            transition: all 0.2s;
+        }
+        .play-btn:hover { background: #e94560; color: #fff; }
+        .play-btn.playing { background: #e94560; color: #fff; }
+
+        /* Volume */
+        .volume-control {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+        .volume-label { font-size: 12px; color: #536390; }
+        .volume-slider {
+            -webkit-appearance: none;
+            width: 120px; height: 4px;
+            background: #0f3460;
+            border-radius: 2px;
+            outline: none;
+        }
+        .volume-slider::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            width: 16px; height: 16px;
+            background: #4ec9b0;
+            border-radius: 50%;
+            cursor: pointer;
+        }
+
+        /* Step buttons */
+        .step-btn {
+            padding: 8px 16px;
+            background: #16213e;
+            border: 2px solid #0f3460;
+            border-radius: 6px;
+            color: #536390;
+            font-family: 'Consolas', monospace;
+            font-size: 16px;
+            font-weight: bold;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+        .step-btn:hover { border-color: #e94560; color: #e94560; }
+
+        /* Audio visualizer */
+        .visualizer {
+            margin-top: 20px;
+            height: 40px;
+            display: flex;
+            align-items: flex-end;
+            justify-content: center;
+            gap: 2px;
+        }
+        .viz-bar {
+            width: 4px;
+            background: #e94560;
+            border-radius: 2px 2px 0 0;
+            transition: height 0.1s;
+            opacity: 0.7;
+        }
+
+        /* Debug bar */
+        .debug-bar {
+            margin-top: 15px;
+            display: flex;
+            justify-content: center;
+            gap: 10px;
+            align-items: center;
+        }
+        .debug-btn {
+            padding: 4px 10px;
+            background: transparent;
+            border: 1px solid #333;
+            border-radius: 4px;
+            color: #536390;
+            font-family: 'Consolas', monospace;
+            font-size: 10px;
+            cursor: pointer;
+        }
+        .debug-btn:hover { border-color: #e94560; color: #e94560; }
+        .debug-info { font-size: 10px; color: #444; }
+
+        .back-link {
+            position: fixed;
+            top: 15px; left: 15px;
+            color: #536390;
+            text-decoration: none;
+            font-size: 12px;
+        }
+        .back-link:hover { color: #e94560; }
+    </style>
+</head>
+<body>
+    <a href="/static/dashboard.html" class="back-link">&larr; Back to Dashboard</a>
+
+    <div class="container">
+        <div class="radio">
+            <div class="radio-title">HackRF One &mdash; FM Radio Receiver</div>
+
+            <!-- Frequency display -->
+            <div class="freq-display">
+                <div class="status-indicator" id="statusDot"></div>
+                <div>
+                    <span class="freq-value" id="freqDisplay">100.0</span>
+                    <span class="freq-unit">MHz</span>
+                </div>
+                <div class="freq-label" id="freqLabel">FM Broadcast Band</div>
+            </div>
+
+            <!-- Tuner slider -->
+            <div class="tuner">
+                <div class="tuner-labels">
+                    <span>87.5</span><span>90</span><span>92</span><span>94</span>
+                    <span>96</span><span>98</span><span>100</span><span>102</span>
+                    <span>104</span><span>106</span><span>108</span>
+                </div>
+                <input type="range" class="tuner-slider" id="tunerSlider"
+                       min="87.5" max="108.0" step="0.1" value="100.0">
+            </div>
+
+            <!-- Preset buttons -->
+            <div class="presets" id="presets">
+                <button class="preset-btn" data-freq="88.1">88.1</button>
+                <button class="preset-btn" data-freq="89.0">89.0</button>
+                <button class="preset-btn" data-freq="91.8">91.8</button>
+                <button class="preset-btn" data-freq="94.7">94.7</button>
+                <button class="preset-btn" data-freq="96.3">96.3</button>
+                <button class="preset-btn" data-freq="98.2">98.2</button>
+                <button class="preset-btn" data-freq="100.7">100.7</button>
+                <button class="preset-btn" data-freq="102.5">102.5</button>
+                <button class="preset-btn" data-freq="104.3">104.3</button>
+            </div>
+
+            <!-- Controls -->
+            <div class="controls">
+                <button class="step-btn" id="stepDown">&larr; -0.1</button>
+
+                <div class="volume-control">
+                    <span class="volume-label">VOL</span>
+                    <input type="range" class="volume-slider" id="volumeSlider"
+                           min="0" max="100" value="70">
+                </div>
+
+                <button class="play-btn" id="playBtn">&#9654;</button>
+
+                <div class="volume-control">
+                    <span class="volume-label" id="volValue">70%</span>
+                </div>
+
+                <button class="step-btn" id="stepUp">+0.1 &rarr;</button>
+            </div>
+
+            <!-- Audio visualizer bars -->
+            <div class="visualizer" id="visualizer"></div>
+
+            <!-- Debug tools -->
+            <div class="debug-bar">
+                <button class="debug-btn" id="testToneBtn">Test Tone 440Hz</button>
+                <span class="debug-info" id="debugInfo">WS: disconnected | Audio: off</span>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // ─── State ──────────────────────────────────────────
+        let ws = null;
+        let audioCtx = null;
+        let gainNode = null;
+        let isPlaying = false;
+        let currentFreq = 100.0;
+        let volume = 0.7;
+        let nextPlayTime = 0;
+        let chunksReceived = 0;
+        let chunksPlayed = 0;
+        let chunksDropped = 0;
+        let wsConnected = false;
+
+        // Elements
+        const freqDisplay = document.getElementById('freqDisplay');
+        const freqLabel = document.getElementById('freqLabel');
+        const tunerSlider = document.getElementById('tunerSlider');
+        const playBtn = document.getElementById('playBtn');
+        const statusDot = document.getElementById('statusDot');
+        const volumeSlider = document.getElementById('volumeSlider');
+        const volValue = document.getElementById('volValue');
+        const visualizer = document.getElementById('visualizer');
+        const debugInfo = document.getElementById('debugInfo');
+
+        // Create visualizer bars
+        const NUM_BARS = 40;
+        for (let i = 0; i < NUM_BARS; i++) {
+            const bar = document.createElement('div');
+            bar.className = 'viz-bar';
+            bar.style.height = '2px';
+            visualizer.appendChild(bar);
+        }
+        const vizBars = visualizer.querySelectorAll('.viz-bar');
+
+        // ─── Debug Info Update ────────────────────────────
+        function updateDebugInfo() {
+            const audioState = audioCtx ? audioCtx.state : 'none';
+            debugInfo.textContent = `WS: ${wsConnected ? 'connected' : 'disconnected'} | ` +
+                `Audio: ${audioState} | ` +
+                `Chunks: ${chunksPlayed}/${chunksReceived} (dropped: ${chunksDropped})`;
+        }
+        setInterval(updateDebugInfo, 500);
+
+        // ─── Audio Setup ────────────────────────────────────
+        function createAudioContext() {
+            // Close existing if any
+            destroyAudioContext();
+
+            audioCtx = new (window.AudioContext || window.webkitAudioContext)({
+                sampleRate: 48000
+            });
+            gainNode = audioCtx.createGain();
+            gainNode.gain.value = volume;
+            gainNode.connect(audioCtx.destination);
+            nextPlayTime = audioCtx.currentTime + 0.1;
+            chunksReceived = 0;
+            chunksPlayed = 0;
+            chunksDropped = 0;
+            console.log('[FM] AudioContext created, sampleRate:', audioCtx.sampleRate);
+        }
+
+        function destroyAudioContext() {
+            if (audioCtx) {
+                try {
+                    audioCtx.close();
+                } catch (e) {}
+                audioCtx = null;
+                gainNode = null;
+                nextPlayTime = 0;
+                console.log('[FM] AudioContext destroyed');
+            }
+        }
+
+        function playPCM(pcmData) {
+            if (!audioCtx || !gainNode || audioCtx.state === 'closed') return;
+
+            // Resume if suspended (browser autoplay policy)
+            if (audioCtx.state === 'suspended') {
+                audioCtx.resume();
+            }
+
+            // Convert Int16 PCM bytes to Float32 samples
+            const int16 = new Int16Array(pcmData);
+            const numSamples = int16.length;
+            if (numSamples === 0) return;
+
+            // Drop data if buffer queue is too far ahead (prevents noise buildup)
+            const now = audioCtx.currentTime;
+            if (nextPlayTime > now + 2.0) {
+                chunksDropped++;
+                return;
+            }
+            // If we fell behind, reset schedule
+            if (nextPlayTime < now) {
+                nextPlayTime = now + 0.02;
+            }
+
+            // Create audio buffer
+            const buffer = audioCtx.createBuffer(1, numSamples, 48000);
+            const channelData = buffer.getChannelData(0);
+            for (let i = 0; i < numSamples; i++) {
+                channelData[i] = int16[i] / 32768.0;
+            }
+
+            // Schedule playback through gain node (NOT directly to destination)
+            const source = audioCtx.createBufferSource();
+            source.buffer = buffer;
+            source.connect(gainNode);
+            source.start(nextPlayTime);
+            nextPlayTime += buffer.duration;
+            chunksPlayed++;
+
+            // Update visualizer from audio data
+            updateVisualizer(channelData);
+        }
+
+        function updateVisualizer(samples) {
+            const step = Math.floor(samples.length / NUM_BARS) || 1;
+            for (let i = 0; i < NUM_BARS; i++) {
+                let sum = 0;
+                for (let j = i * step; j < (i + 1) * step && j < samples.length; j++) {
+                    sum += samples[j] * samples[j];
+                }
+                const rms = Math.sqrt(sum / step);
+                const height = Math.max(2, Math.min(40, rms * 300));
+                vizBars[i].style.height = height + 'px';
+            }
+        }
+
+        // ─── Test Tone (debug) ────────────────────────────
+        document.getElementById('testToneBtn').addEventListener('click', () => {
+            // Generate a 440Hz test tone to verify browser audio works
+            if (!audioCtx) {
+                createAudioContext();
+            }
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+
+            const duration = 1.0;
+            const sampleRate = audioCtx.sampleRate;
+            const buffer = audioCtx.createBuffer(1, sampleRate * duration, sampleRate);
+            const data = buffer.getChannelData(0);
+            for (let i = 0; i < data.length; i++) {
+                data[i] = 0.3 * Math.sin(2 * Math.PI * 440 * i / sampleRate);
+            }
+            const source = audioCtx.createBufferSource();
+            source.buffer = buffer;
+            source.connect(gainNode);
+            source.start();
+            console.log('[FM] Test tone playing (440 Hz, 1 sec)');
+        });
+
+        // ─── WebSocket ──────────────────────────────────────
+        function connectWS() {
+            const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+            const wsUrl = `${protocol}//${window.location.host}/ws/fm_audio`;
+
+            ws = new WebSocket(wsUrl);
+            ws.binaryType = 'arraybuffer';
+
+            ws.onopen = () => {
+                console.log('[FM] WebSocket connected');
+                wsConnected = true;
+                statusDot.classList.add('connected');
+            };
+
+            ws.onmessage = (event) => {
+                if (event.data instanceof ArrayBuffer) {
+                    // Binary = PCM audio data from server
+                    chunksReceived++;
+                    if (isPlaying && audioCtx) {
+                        playPCM(event.data);
+                    }
+                } else {
+                    // JSON = status messages
+                    try {
+                        const msg = JSON.parse(event.data);
+                        console.log('[FM] Status:', msg);
+                        if (msg.type === 'fm_status') {
+                            if (msg.frequency_mhz) {
+                                currentFreq = msg.frequency_mhz;
+                                updateFreqDisplay();
+                            }
+                            // NOTE: We do NOT auto-set isPlaying from server status.
+                            // The user must click play to hear audio.
+                        }
+                    } catch (e) {}
+                }
+            };
+
+            ws.onclose = () => {
+                console.log('[FM] WebSocket disconnected, reconnecting...');
+                wsConnected = false;
+                statusDot.classList.remove('connected');
+                setTimeout(connectWS, 3000);
+            };
+
+            ws.onerror = (err) => {
+                console.error('[FM] WebSocket error:', err);
+            };
+        }
+
+        function sendWS(msg) {
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify(msg));
+            }
+        }
+
+        // ─── Controls ───────────────────────────────────────
+        function updateFreqDisplay() {
+            freqDisplay.textContent = currentFreq.toFixed(1);
+            tunerSlider.value = currentFreq;
+
+            document.querySelectorAll('.preset-btn').forEach(btn => {
+                btn.classList.toggle('active',
+                    Math.abs(parseFloat(btn.dataset.freq) - currentFreq) < 0.05);
+            });
+        }
+
+        function updatePlayButton() {
+            if (isPlaying) {
+                playBtn.innerHTML = '&#9632;';  // Stop symbol
+                playBtn.classList.add('playing');
+                statusDot.classList.remove('connected');
+                statusDot.classList.add('playing');
+            } else {
+                playBtn.innerHTML = '&#9654;';  // Play symbol
+                playBtn.classList.remove('playing');
+                statusDot.classList.remove('playing');
+                if (wsConnected) statusDot.classList.add('connected');
+                vizBars.forEach(bar => bar.style.height = '2px');
+            }
+        }
+
+        async function tune(freqMhz) {
+            currentFreq = Math.round(freqMhz * 10) / 10;
+            updateFreqDisplay();
+
+            // Send tune command (this tells the server to start/retune the decoder)
+            sendWS({ action: 'tune', frequency_mhz: currentFreq });
+            try {
+                await fetch(`/api/fm/tune/${currentFreq}`, { method: 'POST' });
+            } catch (e) {
+                console.error('Tune API error:', e);
+            }
+        }
+
+        async function startPlaying() {
+            if (isPlaying) return;
+
+            // Create fresh AudioContext
+            createAudioContext();
+            isPlaying = true;
+            updatePlayButton();
+
+            // Tell server to start decoder
+            await tune(currentFreq);
+            console.log('[FM] Playing started');
+        }
+
+        async function stopPlaying() {
+            if (!isPlaying) return;
+
+            isPlaying = false;
+            updatePlayButton();
+
+            // IMMEDIATELY destroy AudioContext - this kills ALL scheduled audio
+            destroyAudioContext();
+
+            // Tell server to stop decoder
+            sendWS({ action: 'stop' });
+            try {
+                await fetch('/api/fm/stop', { method: 'POST' });
+            } catch (e) {}
+
+            console.log('[FM] Playing stopped');
+        }
+
+        async function togglePlay() {
+            if (isPlaying) {
+                await stopPlaying();
+            } else {
+                await startPlaying();
+            }
+        }
+
+        // Tuner slider (only retunes if already playing)
+        tunerSlider.addEventListener('input', () => {
+            currentFreq = Math.round(parseFloat(tunerSlider.value) * 10) / 10;
+            freqDisplay.textContent = currentFreq.toFixed(1);
+        });
+        tunerSlider.addEventListener('change', () => {
+            const freq = parseFloat(tunerSlider.value);
+            if (isPlaying) {
+                tune(freq);
+            } else {
+                currentFreq = Math.round(freq * 10) / 10;
+                updateFreqDisplay();
+            }
+        });
+
+        // Play button
+        playBtn.addEventListener('click', togglePlay);
+
+        // Step buttons
+        document.getElementById('stepDown').addEventListener('click', () => {
+            const freq = Math.max(87.5, currentFreq - 0.1);
+            currentFreq = Math.round(freq * 10) / 10;
+            updateFreqDisplay();
+            if (isPlaying) tune(currentFreq);
+        });
+        document.getElementById('stepUp').addEventListener('click', () => {
+            const freq = Math.min(108.0, currentFreq + 0.1);
+            currentFreq = Math.round(freq * 10) / 10;
+            updateFreqDisplay();
+            if (isPlaying) tune(currentFreq);
+        });
+
+        // Preset buttons
+        document.querySelectorAll('.preset-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const freq = parseFloat(btn.dataset.freq);
+                currentFreq = freq;
+                updateFreqDisplay();
+                if (isPlaying) {
+                    tune(freq);
+                } else {
+                    // Auto-start when clicking a preset
+                    startPlaying();
+                }
+            });
+        });
+
+        // Volume slider
+        volumeSlider.addEventListener('input', () => {
+            volume = parseInt(volumeSlider.value) / 100;
+            volValue.textContent = volumeSlider.value + '%';
+            // Update gain node in real-time
+            if (gainNode) {
+                gainNode.gain.value = volume;
+            }
+            sendWS({ action: 'volume', volume: volume });
+        });
+
+        // Keyboard shortcuts
+        document.addEventListener('keydown', (e) => {
+            if (e.key === ' ') { e.preventDefault(); togglePlay(); }
+            else if (e.key === 'ArrowRight') {
+                currentFreq = Math.min(108.0, Math.round((currentFreq + 0.1) * 10) / 10);
+                updateFreqDisplay();
+                if (isPlaying) tune(currentFreq);
+            }
+            else if (e.key === 'ArrowLeft') {
+                currentFreq = Math.max(87.5, Math.round((currentFreq - 0.1) * 10) / 10);
+                updateFreqDisplay();
+                if (isPlaying) tune(currentFreq);
+            }
+            else if (e.key === 'ArrowUp') {
+                volumeSlider.value = Math.min(100, parseInt(volumeSlider.value) + 5);
+                volumeSlider.dispatchEvent(new Event('input'));
+            }
+            else if (e.key === 'ArrowDown') {
+                volumeSlider.value = Math.max(0, parseInt(volumeSlider.value) - 5);
+                volumeSlider.dispatchEvent(new Event('input'));
+            }
+        });
+
+        // ─── Init ───────────────────────────────────────────
+        connectWS();
+        updateFreqDisplay();
+    </script>
+</body>
+</html>

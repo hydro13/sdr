@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Weather Station Dashboard</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: 'Consolas', 'Monaco', monospace; background: #1e1e1e; color: #d4d4d4; overflow-y: auto; }
+        .container { display: flex; flex-direction: column; min-height: 100vh; }
+
+        .controls-bar {
+            background: #252526; padding: 10px 15px; border-bottom: 1px solid #007acc;
+            display: flex; gap: 10px; align-items: center;
+        }
+        .stats { display: flex; gap: 15px; font-size: 12px; flex: 1; }
+        .stat { padding: 4px 8px; background: #1e1e1e; border: 1px solid #007acc; border-radius: 3px; }
+        .stat-value { font-weight: bold; color: #4ec9b0; }
+
+        .btn {
+            padding: 6px 12px; background: #2d2d30; border: 2px solid #007acc; color: #569cd6;
+            font-family: 'Consolas', monospace; font-weight: bold; cursor: pointer; border-radius: 3px; font-size: 11px;
+        }
+        .btn:hover { background: #007acc; color: #fff; }
+        .btn-active { background: #007acc; color: #fff; }
+
+        /* Weather cards grid */
+        .cards-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; padding: 10px; }
+        .weather-card {
+            background: #252526; border: 2px solid #007acc; border-radius: 8px; padding: 15px; text-align: center;
+        }
+        .card-icon { font-size: 32px; margin-bottom: 5px; }
+        .card-value { font-size: 36px; font-weight: bold; color: #4ec9b0; }
+        .card-unit { font-size: 14px; color: #888; }
+        .card-label { font-size: 11px; color: #569cd6; margin-top: 5px; }
+        .card-sensor { font-size: 10px; color: #888; margin-top: 3px; }
+
+        /* Charts */
+        .charts-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 10px; }
+        .chart-panel {
+            background: #252526; border: 2px solid #007acc; border-radius: 5px; padding: 10px;
+        }
+        .chart-title { color: #569cd6; font-weight: bold; margin-bottom: 10px; font-size: 13px; }
+
+        /* Sensor table */
+        .sensor-panel { margin: 10px; background: #252526; border: 2px solid #007acc; border-radius: 5px; }
+        .panel-header { background: #2d2d30; padding: 10px; border-bottom: 1px solid #007acc; font-weight: bold; color: #569cd6; }
+        table { width: 100%; border-collapse: collapse; font-size: 12px; }
+        th { background: #2d2d30; padding: 8px; text-align: left; border-bottom: 1px solid #007acc; color: #569cd6; }
+        td { padding: 6px 8px; border-bottom: 1px solid #3e3e42; }
+        tr:hover { background: #2a2d2e; }
+
+        .temp-hot { color: #f48771; }
+        .temp-warm { color: #dcdcaa; }
+        .temp-cool { color: #4ec9b0; }
+        .temp-cold { color: #569cd6; }
+        .battery-ok { color: #4ec9b0; }
+        .battery-low { color: #f48771; }
+
+        .wind-arrow { display: inline-block; transition: transform 0.3s; font-size: 16px; }
+
+        .status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; }
+        .status-connected { background: #4ec9b0; box-shadow: 0 0 5px #4ec9b0; }
+        .status-disconnected { background: #f48771; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="controls-bar">
+            <div class="stats">
+                <div class="stat"><span class="status-dot" id="status-dot"></span>Status: <span class="stat-value" id="status">CONNECTING...</span></div>
+                <div class="stat">Sensors: <span class="stat-value" id="sensor-count">0</span></div>
+                <div class="stat">Readings: <span class="stat-value" id="reading-count">0</span></div>
+                <div class="stat">Last: <span class="stat-value" id="last-update">--:--:--</span></div>
+            </div>
+            <button class="btn btn-active">REPLAY</button>
+        </div>
+
+        <!-- Weather Cards -->
+        <div class="cards-grid" id="weather-cards">
+            <div class="weather-card"><div class="card-icon">🌡️</div><div class="card-value" id="card-temp">--</div><div class="card-unit">°C</div><div class="card-label">Temperature</div></div>
+            <div class="weather-card"><div class="card-icon">💧</div><div class="card-value" id="card-humidity">--</div><div class="card-unit">%</div><div class="card-label">Humidity</div></div>
+            <div class="weather-card"><div class="card-icon">🔽</div><div class="card-value" id="card-pressure">--</div><div class="card-unit">hPa</div><div class="card-label">Pressure</div></div>
+            <div class="weather-card"><div class="card-icon">💨</div><div class="card-value" id="card-wind">--</div><div class="card-unit">km/h</div><div class="card-label">Wind Speed</div></div>
+            <div class="weather-card"><div class="card-icon">🧭</div><div class="card-value"><span class="wind-arrow" id="card-wind-dir">↑</span> <span id="card-wind-dir-text">--</span></div><div class="card-unit"></div><div class="card-label">Wind Direction</div></div>
+            <div class="weather-card"><div class="card-icon">🌧️</div><div class="card-value" id="card-rain">--</div><div class="card-unit">mm/h</div><div class="card-label">Rain Rate</div></div>
+        </div>
+
+        <!-- Charts -->
+        <div class="charts-grid">
+            <div class="chart-panel">
+                <div class="chart-title">Temperature (24h)</div>
+                <canvas id="temp-chart" height="200"></canvas>
+            </div>
+            <div class="chart-panel">
+                <div class="chart-title">Humidity & Pressure (24h)</div>
+                <canvas id="humidity-chart" height="200"></canvas>
+            </div>
+        </div>
+
+        <!-- Sensor Table -->
+        <div class="sensor-panel">
+            <div class="panel-header">WEATHER SENSORS</div>
+            <table>
+                <thead><tr>
+                    <th>Sensor</th><th>Model</th><th>Temp</th><th>Humidity</th><th>Wind</th><th>Rain</th><th>Battery</th><th>Packets</th>
+                </tr></thead>
+                <tbody id="sensors-tbody">
+                    <tr><td colspan="8" style="text-align:center;color:#888;">Waiting for sensor data...</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <script>
+        let ws = null, updateCount = 0, tempChart = null, humidityChart = null;
+        const WIND_DIRS = ["N","NNE","NE","ENE","E","ESE","SE","SSE","S","SSW","SW","WSW","W","WNW","NW","NNW"];
+
+        function initCharts() {
+            const chartOpts = {
+                responsive: true, animation: false,
+                scales: { x: { ticks: { color: '#888', maxTicksLimit: 12 }, grid: { color: '#3e3e42' } },
+                          y: { ticks: { color: '#888' }, grid: { color: '#3e3e42' } } },
+                plugins: { legend: { labels: { color: '#d4d4d4' } } }
+            };
+
+            tempChart = new Chart(document.getElementById('temp-chart'), {
+                type: 'line',
+                data: { labels: [], datasets: [] },
+                options: { ...chartOpts, scales: { ...chartOpts.scales, y: { ...chartOpts.scales.y, title: { display: true, text: '°C', color: '#888' } } } }
+            });
+
+            humidityChart = new Chart(document.getElementById('humidity-chart'), {
+                type: 'line',
+                data: { labels: [], datasets: [] },
+                options: { ...chartOpts, scales: { ...chartOpts.scales, y: { ...chartOpts.scales.y, min: 0, max: 100, title: { display: true, text: '%', color: '#888' } } } }
+            });
+        }
+
+        function connectWebSocket() {
+            const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+            ws = new WebSocket(`${protocol}//${window.location.host}/ws/weatherstation`);
+            ws.onopen = () => { document.getElementById('status-dot').className = 'status-dot status-connected'; document.getElementById('status').textContent = 'CONNECTED'; };
+            ws.onmessage = (e) => updateDashboard(JSON.parse(e.data));
+            ws.onclose = () => { document.getElementById('status-dot').className = 'status-dot status-disconnected'; document.getElementById('status').textContent = 'DISCONNECTED'; setTimeout(connectWebSocket, 3000); };
+        }
+
+        function tempClass(t) { return t > 25 ? 'temp-hot' : t > 15 ? 'temp-warm' : t > 5 ? 'temp-cool' : 'temp-cold'; }
+        function windDirName(deg) { return WIND_DIRS[Math.round(deg / 22.5) % 16]; }
+
+        function updateDashboard(data) {
+            updateCount++;
+            const sensors = data.sensors || [];
+            document.getElementById('sensor-count').textContent = sensors.length;
+            document.getElementById('reading-count').textContent = updateCount;
+            document.getElementById('last-update').textContent = new Date().toLocaleTimeString();
+
+            // Update cards with first sensor (primary)
+            if (sensors.length > 0) {
+                const s = sensors[0];
+                if (s.temperature != null) document.getElementById('card-temp').textContent = s.temperature.toFixed(1);
+                if (s.humidity != null) document.getElementById('card-humidity').textContent = s.humidity;
+                if (s.pressure != null) document.getElementById('card-pressure').textContent = s.pressure.toFixed(1);
+                if (s.wind_speed != null) document.getElementById('card-wind').textContent = s.wind_speed.toFixed(1);
+                if (s.wind_direction != null) {
+                    document.getElementById('card-wind-dir').style.transform = `rotate(${s.wind_direction}deg)`;
+                    document.getElementById('card-wind-dir-text').textContent = windDirName(s.wind_direction) + ' ' + s.wind_direction + '°';
+                }
+                if (s.rain_rate != null) document.getElementById('card-rain').textContent = s.rain_rate.toFixed(1);
+            }
+
+            // Update sensor table
+            const tbody = document.getElementById('sensors-tbody');
+            tbody.innerHTML = '';
+            sensors.forEach(s => {
+                const row = tbody.insertRow();
+                const t = s.temperature;
+                row.innerHTML = `
+                    <td style="color:#4ec9b0;font-weight:bold;">${s.sensor_id}</td>
+                    <td>${s.model || '-'}</td>
+                    <td class="${tempClass(t)}">${t != null ? t.toFixed(1) + '°C' : '-'}</td>
+                    <td>${s.humidity != null ? s.humidity + '%' : '-'}</td>
+                    <td>${s.wind_speed != null ? s.wind_speed.toFixed(1) + ' km/h' : '-'} ${s.wind_direction != null ? windDirName(s.wind_direction) : ''}</td>
+                    <td>${s.rain_rate != null ? s.rain_rate.toFixed(1) + ' mm/h' : '-'}</td>
+                    <td class="${s.battery_ok ? 'battery-ok' : 'battery-low'}">${s.battery_ok ? 'OK' : 'LOW'}</td>
+                    <td>${s.packets || 0}</td>
+                `;
+            });
+
+            // Update charts with history data
+            if (data.history && data.history.length > 0) {
+                updateCharts(data.history, sensors);
+            }
+        }
+
+        function updateCharts(historyBySensor, sensors) {
+            const colors = ['#4ec9b0', '#569cd6', '#ce9178'];
+
+            // Temperature chart
+            tempChart.data.labels = [];
+            tempChart.data.datasets = [];
+
+            sensors.forEach((sensor, idx) => {
+                const hist = historyBySensor[sensor.sensor_id] || [];
+                if (idx === 0 && hist.length > 0) {
+                    tempChart.data.labels = hist.map(h => {
+                        const d = new Date(h.timestamp);
+                        return d.getHours() + ':' + String(d.getMinutes()).padStart(2, '0');
+                    });
+                }
+                tempChart.data.datasets.push({
+                    label: sensor.sensor_id,
+                    data: hist.map(h => h.temperature),
+                    borderColor: colors[idx % colors.length],
+                    borderWidth: 1.5, pointRadius: 0, tension: 0.3, fill: false
+                });
+            });
+            tempChart.update('none');
+
+            // Humidity chart (first sensor only)
+            if (sensors.length > 0) {
+                const hist = historyBySensor[sensors[0].sensor_id] || [];
+                humidityChart.data.labels = hist.map(h => {
+                    const d = new Date(h.timestamp);
+                    return d.getHours() + ':' + String(d.getMinutes()).padStart(2, '0');
+                });
+                humidityChart.data.datasets = [{
+                    label: 'Humidity %',
+                    data: hist.map(h => h.humidity),
+                    borderColor: '#569cd6', borderWidth: 1.5, pointRadius: 0, tension: 0.3, fill: false
+                }];
+                humidityChart.update('none');
+            }
+        }
+
+        initCharts();
+        connectWebSocket();
+        setInterval(() => { if (ws && ws.readyState === WebSocket.OPEN) ws.send('ping'); }, 30000);
+    </script>
+</body>
+</html>

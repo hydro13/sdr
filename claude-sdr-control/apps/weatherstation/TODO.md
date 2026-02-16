@@ -1,118 +1,66 @@
 # WeatherStation App - TODO List
 
 **App**: Weather Station Receiver
-**Status**: 🔴 Not Started (Planning Phase)
-**Last Updated**: 2025-11-22
+**Status**: PRODUCTION (REPLAY + LIVE mode)
+**Last Updated**: 2026-02-16
 
 ---
 
-## 📡 What is WeatherStation Receiver?
+## What is WeatherStation Receiver?
 
 Weather station receiver for decoding transmissions from consumer weather stations:
-- Acurite weather stations
-- Ambient Weather stations
-- Fine Offset stations
-- LaCrosse weather stations
-- Oregon Scientific stations
-- And many more...
 
-**Frequency**: Typically 433 MHz, 868 MHz, 915 MHz (varies by region and model)
-
-**Data Transmitted**:
-- Temperature (indoor/outdoor)
-- Humidity
-- Barometric pressure
-- Wind speed and direction
-- Rainfall
-- UV index
-- Station ID
+- Acurite, Fine Offset, LaCrosse, Oregon Scientific
+- Temperature, humidity, pressure, wind, rain, UV
+- 433/868/915 MHz ISM bands
 
 ---
 
-## ✅ COMPLETED
+## COMPLETED
 
-**None yet** - This app is in planning phase.
-
----
-
-## 🔥 HIGH PRIORITY (Phase 1: Basic Weather Data Reception)
-
-### Core Functionality
-- [ ] **Serial Console integration** - Control PortaPack Weather Station app
-- [ ] **Protocol decoder** - Support multiple weather station protocols
-- [ ] **Weather data parsing** - Extract temperature, humidity, pressure, wind, rain
-- [ ] **Station identification** - Detect and track individual weather stations
-- [ ] **Live monitoring** - Real-time weather data display
-- [ ] **Replay mode** - Playback saved weather logs
-
-### Data Display
-- [ ] **Weather dashboard** - Display current conditions
-- [ ] **Temperature graph** - Show temperature over time
-- [ ] **Humidity graph** - Show humidity over time
-- [ ] **Wind display** - Speed and direction (compass rose)
-- [ ] **Rainfall tracking** - Cumulative rainfall
-- [ ] **Barometric pressure** - Trend indicator (rising/falling)
-- [ ] **Station list** - Table of detected weather stations
-
----
-
-## 🎨 MEDIUM PRIORITY (Phase 2: Data Visualization)
-
-### Dashboard Improvements
-- [ ] **Multiple stations** - Track multiple weather stations simultaneously
-- [ ] **Historical data** - Save and browse past weather data
-- [ ] **Export data** - Download as CSV/JSON for analysis
-- [ ] **Weather alerts** - Alert on temperature/humidity thresholds
-- [ ] **Comparison view** - Compare multiple stations
-
-### Graphs & Charts
-- [ ] **24-hour graphs** - Temperature/humidity over 24 hours
-- [ ] **Wind rose** - Directional wind distribution
-- [ ] **Pressure trend** - Barometer rising/falling indicator
-- [ ] **Rain accumulation** - Daily/weekly/monthly totals
+- [x] **Weather Parser** - `src/claude_sdr/parsers/weatherstation.py`
+  - WeatherSensor and WeatherReading dataclasses
+  - Temperature, humidity, pressure, wind speed/gust/direction, rain, UV
+  - History tracking (last 1440 readings = 24h at 1/min)
+  - Multi-sensor support with per-sensor history
+  - Battery status tracking
+- [x] **Dashboard** - `static/weatherstation-dashboard.html`
+  - 6 weather cards (temp, humidity, pressure, wind, direction, rain)
+  - Wind direction compass arrow with CSS rotation
+  - Chart.js temperature 24h line chart (multi-sensor)
+  - Chart.js humidity chart
+  - Sensor table with color-coded temps and battery status
+- [x] **Server Integration** - `sdr_web_server.py`
+  - WebSocket endpoint `/ws/weatherstation`
+  - REST API `/api/v1/weather/sensors`, `/api/v1/weather/sensor/{id}/history`
+  - Background update loop (REPLAY + LIVE mode)
+- [x] **Sample Data** - `logs/WEATHER/WEATHER.TXT`
+  - 4320 entries: 24h x 3 sensors with realistic daily curves
+  - Temperature sine wave (3-13C), humidity inverse, pressure oscillation
+- [x] **LIVE Mode** - `portapack.py:read_weatherstation_log()`
+  - Serial reading from PortaPack `LOGS/WEATHER/WEATHER.TXT`
 
 ---
 
-## 🔧 LOW PRIORITY (Phase 3: Integration)
+## TODO (Phase 2: Enhancements)
 
-### Integration Features
-- [ ] **Weather API integration** - Compare with official weather data
-- [ ] **Home Assistant** - Publish to Home Assistant MQTT
-- [ ] **Grafana** - Export to Grafana for visualization
-- [ ] **Calibration** - Calibrate sensors against known values
-
----
-
-## 💡 FUTURE IDEAS
-
-- [ ] **Protocol identification** - Auto-detect weather station protocol
-- [ ] **Station database** - Store known weather station models
-- [ ] **Weather forecast** - Predict weather from pressure trends
-- [ ] **Lightning detection** - Detect lightning sensors (if supported)
-- [ ] **Soil moisture** - Support for garden sensors
+- [ ] **Pressure trend** - Rising/falling indicator
+- [ ] **Wind rose** - Directional wind distribution chart
+- [ ] **Rain accumulation** - Daily/weekly totals
+- [ ] **Weather alerts** - Temperature/humidity threshold notifications
+- [ ] **Export data** - Download as CSV/JSON
+- [ ] **Home Assistant** - MQTT integration
 
 ---
 
-## 🐛 Known Issues
+## Related Files
 
-**None yet** - App not started.
-
----
-
-## 🔗 Related Files
-
-**Documentation**:
-- [ROADMAP.md](ROADMAP.md) - WeatherStation app mini-roadmap
-- [SESSION-PROMPT.md](SESSION-PROMPT.md) - Claude Code start prompt
-- [../../TODO.md](../../TODO.md) - Global TODO list
-
-**External References**:
-- [rtl_433](https://github.com/merbanan/rtl_433) - Popular weather station decoder (reference)
-- [PortaPack Weather Station Wiki](https://github.com/portapack-mayhem/mayhem-firmware/wiki/Weather-Station)
-- [Weather Station Protocols](https://github.com/merbanan/rtl_433/tree/master/src/devices) - Protocol specs
+- Parser: `src/claude_sdr/parsers/weatherstation.py`
+- Dashboard: `static/weatherstation-dashboard.html`
+- Sample data: `logs/WEATHER/WEATHER.TXT`
+- PortaPack app: `weatherstation`
 
 ---
 
 **Maintained by**: Robin (RetryR)
-**Last Review**: 2025-11-22
-**Next Review**: After Phase 1 implementation starts
+**Last Review**: 2026-02-16

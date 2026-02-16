@@ -1,14 +1,15 @@
 # Recon App - TODO List
 
-**App**: Recon (Signal Reconnaissance)
-**Status**: 🔴 Not Started (Planning Phase)
-**Last Updated**: 2025-11-22
+**App**: Recon (Frequency Scanner)
+**Status**: PRODUCTION (REPLAY + LIVE mode)
+**Last Updated**: 2026-02-16
 
 ---
 
-## 📡 What is Recon?
+## What is Recon?
 
 Recon (Reconnaissance) is an automated frequency scanner that searches for active signals across frequency ranges:
+
 - Auto-scan frequency ranges
 - Detect active transmissions
 - Lock onto signals of interest
@@ -21,98 +22,56 @@ Recon (Reconnaissance) is an automated frequency scanner that searches for activ
 - Monitor band activity automatically
 - Build frequency database of local activity
 
-**Scan Speed**: Configurable (fast sweep vs detailed analysis)
+---
+
+## COMPLETED
+
+- [x] **Recon Parser** - `src/claude_sdr/parsers/recon.py`
+  - ReconSignal and ScanProgress dataclasses
+  - Frequency, RSSI, modulation, bandwidth tracking
+  - Band classification (VHF, FM, Airband, 2m Ham, Marine, ISM, PMR446, etc.)
+  - Signal history with per-frequency tracking
+  - Scan progress tracking (current freq, range, step)
+- [x] **Dashboard** - `static/recon-dashboard.html`
+  - Band sidebar with 13 frequency bands
+  - Signal table with frequency, RSSI, modulation, bandwidth
+  - Sparkline signal history charts
+  - Modulation badges (WFM, NFM, AM, OOK, FSK, GMSK, PPM)
+  - Scan progress bar with current frequency display
+  - Band filtering and signal count per band
+- [x] **Server Integration** - `sdr_web_server.py`
+  - WebSocket endpoint `/ws/recon`
+  - REST API `/api/v1/recon/signals`, `/api/v1/recon/bands`
+  - Background update loop (REPLAY + LIVE mode)
+- [x] **Sample Data** - `logs/RECON/RECON.TXT`
+  - 105 signal detections across 21 frequencies
+  - 9 frequency bands represented
+  - Scan progress entries with frequency ranges
+- [x] **LIVE Mode** - `portapack.py:read_recon_log()`
+  - Serial reading from PortaPack `LOGS/RECON/RECON.TXT`
 
 ---
 
-## ✅ COMPLETED
+## TODO (Phase 2: Enhancements)
 
-**None yet** - This app is in planning phase.
-
----
-
-## 🔥 HIGH PRIORITY (Phase 1: Basic Signal Scanning)
-
-### Core Functionality
-- [ ] **Serial Console integration** - Control PortaPack Recon app
-- [ ] **Frequency scanning** - Auto-scan frequency ranges
-- [ ] **Signal detection** - Detect carrier presence via RSSI
-- [ ] **Lock-on** - Stop on active signals
-- [ ] **Resume scanning** - Continue after signal ends
-- [ ] **Found frequency list** - Track discovered signals
-
-### Data Display
-- [ ] **Current frequency** - Display scanning progress
-- [ ] **Signal strength meter** - RSSI graph
-- [ ] **Found frequencies table** - List of discovered signals
-- [ ] **Scan progress** - Visual progress bar
-- [ ] **Time on frequency** - How long locked on signal
-
----
-
-## 🎨 MEDIUM PRIORITY (Phase 2: Advanced Scanning)
-
-### Scan Modes
-- [ ] **Sequential scan** - Scan in order (low to high)
-- [ ] **Random scan** - Random frequency selection
-- [ ] **Priority scan** - Check priority frequencies more often
-- [ ] **Band scan** - Scan specific amateur/ISM bands
-- [ ] **Custom ranges** - User-defined frequency lists
-
-### Detection
-- [ ] **Squelch threshold** - Ignore weak signals
-- [ ] **Dwell time** - How long to stay on signal
-- [ ] **Hysteresis** - Prevent rapid lock/unlock
-- [ ] **Signal classification** - Identify signal types (FM, AM, digital)
-
----
-
-## 🔧 LOW PRIORITY (Phase 3: Database & Logging)
-
-### Frequency Database
-- [ ] **Save found frequencies** - Persistent storage
-- [ ] **Frequency notes** - Add descriptions to frequencies
-- [ ] **Activity log** - When was frequency last active
-- [ ] **Export** - Export frequency list (CSV, JSON)
-- [ ] **Import** - Import frequency lists
-
-### Statistics
-- [ ] **Most active frequencies** - Ranking by activity
-- [ ] **Time-of-day analysis** - When are frequencies active
-- [ ] **Band occupancy** - % occupied per band
-- [ ] **Heatmap** - Frequency activity over time
-
----
-
-## 💡 FUTURE IDEAS
-
+- [ ] **Scan control** - Start/stop/pause scanning from dashboard
+- [ ] **Custom ranges** - User-defined frequency scan ranges
+- [ ] **Signal classification** - Auto-identify signal types (FM, AM, digital)
+- [ ] **Frequency database** - Persistent storage of discovered signals
+- [ ] **Activity heatmap** - Frequency activity over time visualization
 - [ ] **Auto-record** - Record audio when signal detected
-- [ ] **Signal fingerprinting** - Identify known transmitters
-- [ ] **Geolocation** - Track mobile transmitters (with GPS)
-- [ ] **Alert system** - Notify on specific frequencies
-- [ ] **AI signal classification** - Auto-identify signal types
+- [ ] **Export data** - Download as CSV/JSON
 
 ---
 
-## 🐛 Known Issues
+## Related Files
 
-**None yet** - App not started.
-
----
-
-## 🔗 Related Files
-
-**Documentation**:
-- [ROADMAP.md](ROADMAP.md) - Recon app mini-roadmap
-- [SESSION-PROMPT.md](SESSION-PROMPT.md) - Claude Code start prompt
-- [../../TODO.md](../../TODO.md) - Global TODO list
-
-**External References**:
-- [PortaPack Recon Wiki](https://github.com/portapack-mayhem/mayhem-firmware/wiki/Recon)
-- [Scanner Basics](https://en.wikipedia.org/wiki/Scanner_(radio))
+- Parser: `src/claude_sdr/parsers/recon.py`
+- Dashboard: `static/recon-dashboard.html`
+- Sample data: `logs/RECON/RECON.TXT`
+- PortaPack app: `recon`
 
 ---
 
 **Maintained by**: Robin (RetryR)
-**Last Review**: 2025-11-22
-**Next Review**: After Phase 1 implementation starts
+**Last Review**: 2026-02-16
