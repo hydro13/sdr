@@ -5,7 +5,11 @@
       "Bash(cmd //c \"tree /F /A d:\\AI-DEV\\SDR\")",
       "Bash(cloc:*)",
       "Bash(cmd //c \"where cloc\")",
-      "Bash(npx cloc:*)"
+      "Bash(npx cloc:*)",
+      "mcp__filesystem__list_directory",
+      "mcp__filesystem__directory_tree",
+      "Bash(ls:*)",
+      "Bash(echo \"NOT FOUND: monitor_serial_output.py\" ls -la /Users/robinwaslander/Documents/dev/sdr/claude-sdr-control/read_adsb_*.py)"
     ],
     "deny": [],
     "ask": []

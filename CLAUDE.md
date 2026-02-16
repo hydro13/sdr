@@ -1,7 +1,7 @@
 # CLAUDE.md - SDR Project
 
-> **Current Version:** 1.0
-> **Last Updated:** 2025-12-06
+> **Current Version:** 1.1
+> **Last Updated:** 2026-02-16
 
 ---
 
@@ -9,7 +9,7 @@
 
 **Claude SDR Control** is an AI-powered Software Defined Radio (SDR) control system with live aircraft tracking and web dashboard capabilities.
 
-**Status**: PRODUCTION READY - Phase 2.7 Complete
+**Status**: Open-source release - core infrastructure + serial gateway
 **Hardware**: PortaPack H2 + HackRF One (1 MHz - 6 GHz SDR transceiver)
 
 ### Robin's 28-Year Dream Realized
@@ -22,19 +22,20 @@
 
 ## Quick Start
 
-### Start the Web Dashboard
+### Start the Serial Gateway
 
 ```bash
-cd D:\AI-DEV\SDR\claude-sdr-control
-python sdr_web_server.py
+cd serial-gateway/
+python gateway_service.py
 ```
 
-**Browser**: http://localhost:5051
-**Remote**: http://MAIN:5051 (via Tailscale)
+The gateway connects to the PortaPack H2 and provides WebSocket access on `ws://localhost:5052/portapack`.
 
 ### Hardware Setup
 
-1. Connect PortaPack H2 to PC (COM3 on Windows)
+1. Connect PortaPack H2 to PC via USB
+   - **macOS/Linux**: Device appears as `/dev/ttyACM0` or `/dev/tty.usbserial-*`
+   - **Windows**: Device appears as `COM3` (or similar)
 2. Ensure Mayhem firmware v2.3.1+ is installed
 3. Start in Normal Mayhem UI (NOT HackRF mode)
 4. Start ADS-B RX app on PortaPack
@@ -45,30 +46,17 @@ python sdr_web_server.py
 
 ```
 ┌─────────────────────────────────────────────────────┐
-│           User (Web Browser / AR Glasses)           │
-│        http://localhost:5051 or MAIN:5051          │
+│              Client Applications                     │
+│        (Python, JavaScript, any language)            │
 └──────────────────┬──────────────────────────────────┘
-                   ↓
+                   ↓ WebSocket (port 5052)
 ┌─────────────────────────────────────────────────────┐
-│     Web Dashboard (dashboard.html + ar-view.html)   │
-│  - Live map (Leaflet.js)                           │
-│  - Aircraft table                                   │
-│  - Flight track replay with animation               │
+│       Serial Gateway (gateway_service.py)           │
+│  - Exclusive serial port access                     │
+│  - Multi-client WebSocket server                    │
+│  - Command queue & serialization                    │
 └──────────────────┬──────────────────────────────────┘
-                   ↓ (WebSocket + REST API)
-┌─────────────────────────────────────────────────────┐
-│       FastAPI Server (sdr_web_server.py)            │
-│  - Port 5051                                        │
-│  - WebSocket broadcasts (every 2 seconds)           │
-└──────────────────┬──────────────────────────────────┘
-                   ↓
-┌─────────────────────────────────────────────────────┐
-│        PortaPackController (Serial Console)         │
-│  - File reading (fopen, fread, fsize)              │
-│  - App management (applist, appstart)               │
-│  - Serial communication (COM3, 115200 baud)         │
-└──────────────────┬──────────────────────────────────┘
-                   ↓
+                   ↓ Serial (115200 baud)
 ┌─────────────────────────────────────────────────────┐
 │         PortaPack H2 + HackRF One                   │
 │  - ADS-B RX app                                     │
@@ -82,10 +70,13 @@ python sdr_web_server.py
 ## Directory Structure
 
 ```
-D:\AI-DEV\SDR\
+sdr/
 ├── CLAUDE.md (this file)
 ├── INDEX.md                          - Project index
+├── README.md                         - Public overview
 ├── portapack-h2.md                   - Hardware docs
+├── requirements.txt                  - Python dependencies
+├── config.example.env                - Environment config template
 │
 ├── serial-gateway/                   - WebSocket Gateway (port 5052)
 │   ├── README.md
@@ -93,37 +84,23 @@ D:\AI-DEV\SDR\
 │   └── docs/API_REFERENCE.md
 │
 └── claude-sdr-control/               - Main project
-    ├── README.md                     - Complete overview
-    ├── TODO.md                       - Global tasks
-    ├── WEB-SERVER-README.md          - Dashboard docs
+    ├── live_aircraft_tracking.py     - Live ADS-B tracking
+    ├── check_adsb_filesize.py        - ADS-B file checker
+    ├── debug_portapack.py            - Debug utility
+    ├── examples/basic_usage.py       - Usage example
     │
-    ├── sdr_web_server.py             - FastAPI server (port 5051)
-    ├── sdr_control.py                - CLI interface
-    ├── static/
-    │   ├── dashboard.html            - Main dashboard
-    │   └── ar-view.html              - AR view
+    ├── infrastructure/               - Cross-app infrastructure docs
+    │   ├── TODO.md
+    │   └── ROADMAP.md
     │
-    ├── src/claude_sdr/
-    │   ├── controllers/
-    │   │   ├── portapack.py          - Serial control
-    │   │   └── unified.py            - Unified API
-    │   └── parsers/
-    │       └── adsb.py               - ADS-B parser
-    │
-    ├── infrastructure/               - Cross-app infrastructure
-    │   └── TODO.md
-    │
-    ├── apps/                         - Per-app development
-    │   ├── adsb/                     - Aircraft tracking (PRODUCTION)
-    │   ├── aprs-rx/                  - APRS receive
-    │   ├── aprs-tx/                  - APRS transmit
-    │   ├── looking-glass/            - Spectrum analyzer
-    │   ├── recon/                    - Signal reconnaissance
-    │   ├── sonde/                    - Weather balloon tracking
-    │   └── ... (12 apps total)
-    │
-    ├── research/                     - Research documents
-    └── specs/                        - API specifications
+    └── apps/                         - Per-app development
+        ├── adsb/                     - Aircraft tracking (PRODUCTION)
+        ├── aprs-rx/                  - APRS receive
+        ├── aprs-tx/                  - APRS transmit
+        ├── looking-glass/            - Spectrum analyzer
+        ├── recon/                    - Signal reconnaissance
+        ├── sonde/                    - Weather balloon tracking
+        └── ... (12 apps total)
 ```
 
 ---
@@ -133,9 +110,8 @@ D:\AI-DEV\SDR\
 | Document | Purpose |
 |----------|---------|
 | [INDEX.md](INDEX.md) | Project overview and navigation |
-| [claude-sdr-control/README.md](claude-sdr-control/README.md) | Main project documentation |
-| [claude-sdr-control/TODO.md](claude-sdr-control/TODO.md) | Global task list |
 | [serial-gateway/README.md](serial-gateway/README.md) | WebSocket gateway docs |
+| [serial-gateway/docs/API_REFERENCE.md](serial-gateway/docs/API_REFERENCE.md) | Gateway API reference |
 
 ---
 
@@ -144,19 +120,18 @@ D:\AI-DEV\SDR\
 ### Starting a Session
 
 1. **Read this file first** - Understand the project context
-2. **Check TODO.md** - See what needs doing
-3. **Check apps/<app>/SESSION-PROMPT.md** - For app-specific work
+2. **Check infrastructure/TODO.md** - See what needs doing
+3. **Check apps/<app>/TODO.md** - For app-specific tasks
 
 ### Key Files to Know
 
-- **sdr_web_server.py** - Main server (port 5051)
-- **serial-gateway/gateway_service.py** - COM3 gateway (port 5052)
-- **static/dashboard.html** - Web dashboard UI
-- **src/claude_sdr/parsers/adsb.py** - ADS-B data parser
+- **serial-gateway/gateway_service.py** - Serial port gateway (port 5052)
+- **claude-sdr-control/live_aircraft_tracking.py** - Live ADS-B tracking
+- **claude-sdr-control/examples/basic_usage.py** - Usage examples
 
 ### Critical Rules
 
-1. **ONLY the gateway may connect to COM3** - All apps use WebSocket API
+1. **ONLY the gateway may connect to the serial port** - All apps use WebSocket API
 2. **PortaPack must be in Normal mode** - NOT HackRF mode (blue screen)
 3. **CRLF line endings** - Serial commands require `\r\n`
 4. **Baudrate: 115200** - Auto-configured in library
@@ -165,15 +140,21 @@ D:\AI-DEV\SDR\
 
 ## What's Working
 
-### Phase 2.7 Complete (2025-11-22)
+### Serial Gateway (Production)
 
-- Live ADS-B aircraft tracking with web dashboard
+- Exclusive serial port access with multi-client WebSocket support
+- Command queue with thread-safe serialization
+- Fast button commands (~0.4s, 18x faster than direct serial)
+- App switching (~10.6s consistent)
+- Auto-reconnect on serial errors
+
+### ADS-B Aircraft Tracking (Production)
+
+- Live aircraft tracking with position data
 - Flight track replay with animation (1x/5x/10x speed)
 - WebSocket broadcasts every 2 seconds
 - REPLAY mode for instant playback from local cache
 - LIVE mode for real-time serial monitoring
-- AR-ready 3-screen interface
-- Remote access via Tailscale
 
 ### Apps Ready for Development (12 total)
 
@@ -193,11 +174,12 @@ D:\AI-DEV\SDR\
 
 ## Performance Stats
 
-- **Animation**: 60fps smooth (requestAnimationFrame)
+- **Button commands**: ~0.4s (fast timeout)
+- **App switching**: ~10.6s (consistent)
+- **Exit to menu**: ~2.5s (ADS-B), ~6.3s (APRS)
 - **WebSocket updates**: Every 2 seconds
 - **REPLAY mode read**: ~400KB instant (local file)
 - **LIVE mode read**: ~10KB in 5 seconds (serial bottleneck)
-- **Download log**: 413KB in ~1m25s (~4.8 KB/sec)
 
 ---
 
@@ -212,8 +194,6 @@ D:\AI-DEV\SDR\
 ## Project Owner
 
 **Robin (RetryR)**
-
-**Gitea**: http://main:3000/Mblock/SDR
 
 ---
 
