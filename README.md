@@ -2,9 +2,23 @@
 
 > **28-year dream realized**: AI-powered aircraft tracking with PortaPack H2 + HackRF One
 
+![Dashboard Home](screenshots/screenshot-home.png)
+
 ## Overview
 
 Claude SDR Control is an advanced software-defined radio system that combines the power of PortaPack H2/HackRF One hardware with AI-driven automation. The system provides real-time aircraft tracking, a serial gateway for multi-client SDR access, and a modular architecture for expanding to additional radio applications.
+
+## Screenshots
+
+| Dashboard | ADS-B Tracking | Gateway |
+|-----------|---------------|---------|
+| ![Home](screenshots/screenshot-home.png) | ![ADS-B](screenshots/screenshot-adsb.png) | ![Gateway](screenshots/screenshot-gateway.png) |
+
+### Hardware Setup
+
+![Dual PortaPack Setup](screenshots/workspace-setup.jpg)
+
+*Two PortaPack H2 devices running ADS-B tracking simultaneously, connected to a MacBook.*
 
 ## Features
 

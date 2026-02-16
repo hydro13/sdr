@@ -9,7 +9,15 @@
       "mcp__filesystem__list_directory",
       "mcp__filesystem__directory_tree",
       "Bash(ls:*)",
-      "Bash(echo \"NOT FOUND: monitor_serial_output.py\" ls -la /Users/robinwaslander/Documents/dev/sdr/claude-sdr-control/read_adsb_*.py)"
+      "Bash(echo \"NOT FOUND: monitor_serial_output.py\" ls -la /Users/robinwaslander/Documents/dev/sdr/claude-sdr-control/read_adsb_*.py)",
+      "Bash(git ls-tree:*)",
+      "Bash(pip3 list:*)",
+      "Bash(git checkout:*)",
+      "Bash(pip3 install:*)",
+      "Bash(python3 -m venv:*)",
+      "mcp__playwright__browser_navigate",
+      "mcp__playwright__browser_click",
+      "mcp__playwright__browser_take_screenshot"
     ],
     "deny": [],
     "ask": []
