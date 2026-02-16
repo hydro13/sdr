@@ -32,6 +32,7 @@ Usage:
 import asyncio
 import json
 import logging
+import os
 import time
 from pathlib import Path
 from typing import Optional, Dict, Any
@@ -61,8 +62,8 @@ class PortaPackService:
     Manages exclusive COM3 access and provides WebSocket API for apps.
     """
 
-    def __init__(self, port: str = "COM3"):
-        self.port = port
+    def __init__(self, port: str = None):
+        self.port = port or os.getenv('SDR_PORT', '/dev/ttyACM0')
         self.serial_conn: Optional[serial.Serial] = None
         self.command_lock = asyncio.Lock()  # Prevent concurrent commands
         self.connected_clients: list[WebSocket] = []

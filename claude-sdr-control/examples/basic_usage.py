@@ -4,6 +4,7 @@ Basic usage example for Claude SDR Control
 This example shows how to use the library directly from Python.
 """
 
+import os
 from src.claude_sdr import UnifiedSDRController, SDRBackend
 
 # Example 1: Simple frequency control
@@ -15,7 +16,7 @@ def example_frequency_control():
     # Create controller with context manager (auto connect/disconnect)
     with UnifiedSDRController(
         backend=SDRBackend.PORTAPACK,
-        connection_params={'port': 'COM3'}  # Change to your port
+        connection_params={'port': os.getenv('SDR_PORT', '/dev/ttyACM0')}  # Configurable via SDR_PORT env var
     ) as sdr:
         # Set frequency to 433.92 MHz
         print("Setting frequency to 433.92 MHz...")
@@ -37,7 +38,7 @@ def example_app_management():
 
     with UnifiedSDRController(
         backend=SDRBackend.PORTAPACK,
-        connection_params={'port': 'COM3'}
+        connection_params={'port': os.getenv('SDR_PORT', '/dev/ttyACM0')}
     ) as sdr:
         # List all available apps
         print("Available apps:")
@@ -63,7 +64,7 @@ def example_manual_control():
     # Create controller
     sdr = UnifiedSDRController(
         backend=SDRBackend.PORTAPACK,
-        connection_params={'port': 'COM3'}
+        connection_params={'port': os.getenv('SDR_PORT', '/dev/ttyACM0')}
     )
 
     try:

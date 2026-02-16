@@ -121,7 +121,7 @@ Looking Glass is a fast spectrum analyzer that scans a wide frequency range and 
 - Database: `data/sdr.db` (AppSetting table - already exists!)
 
 **Why This Matters**:
-- TotalRecall philosophy: External memory critical when biological memory unreliable
+- External memory strategy: Persistent storage critical for reliable user experience
 - Makes Protocol 8 examples REAL (not hypothetical!)
 - Becomes reference implementation for future apps (ADS-B, APRS, etc.)
 - Robin's settings survive browser crashes!

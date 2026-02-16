@@ -3,10 +3,11 @@
 Debug script to see raw PortaPack responses
 """
 
+import os
 from src.claude_sdr.controllers.portapack import PortaPackController
 
 # Connect to PortaPack (try 115200 - standard for USB serial)
-controller = PortaPackController(port='COM3', baudrate=115200, timeout=2.0)
+controller = PortaPackController(port=os.getenv('SDR_PORT', '/dev/ttyACM0'), baudrate=115200, timeout=2.0)
 
 try:
     print("Connecting...")

@@ -3,9 +3,10 @@
 Check ADS-B log file size
 """
 
+import os
 from src.claude_sdr.controllers.portapack import PortaPackController
 
-controller = PortaPackController(port='COM3', baudrate=115200, timeout=3.0)
+controller = PortaPackController(port=os.getenv('SDR_PORT', '/dev/ttyACM0'), baudrate=115200, timeout=3.0)
 
 try:
     print("Connecting...")

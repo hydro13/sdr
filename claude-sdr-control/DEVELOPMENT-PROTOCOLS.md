@@ -2,7 +2,7 @@
 
 **See:** [`../../../DEVELOPMENT-PROTOCOLS.md`](../../../DEVELOPMENT-PROTOCOLS.md) for general repository protocols.
 
-This project follows the **general TotalRecall development protocols** with the following project-specific additions:
+This project follows general development best practices with the following project-specific additions:
 
 ---
 

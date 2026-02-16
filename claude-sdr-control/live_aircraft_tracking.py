@@ -11,12 +11,13 @@ This demonstrates the complete solution:
 28-year dream = REALITY!
 """
 
+import os
 from src.claude_sdr.controllers.portapack import PortaPackController
 from src.claude_sdr.parsers.adsb import ADSBParser
 import time
 
 def main():
-    controller = PortaPackController(port='COM3', baudrate=115200, timeout=5.0)
+    controller = PortaPackController(port=os.getenv('SDR_PORT', '/dev/ttyACM0'), baudrate=115200, timeout=5.0)
     parser = ADSBParser()
 
     try:

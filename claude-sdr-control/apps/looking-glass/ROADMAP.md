@@ -144,7 +144,7 @@ Implement Protocol 8 database-first pattern for Looking Glass settings persisten
 
 1. **Protocol 8 Implementation**: Makes DEVELOPMENT-PROTOCOLS.md examples REAL (not hypothetical!)
 2. **Reference Implementation**: Becomes template for all future SDR apps
-3. **TotalRecall Philosophy**: External memory backup for Robin's settings (biological memory unreliable)
+3. **External Memory Strategy**: Persistent storage for user settings (survives crashes and system changes)
 4. **Better UX**: Settings survive browser crashes/refreshes
 5. **Database-First Pattern**: Establishes infrastructure for future features
 

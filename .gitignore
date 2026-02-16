@@ -21,9 +21,41 @@ wheels/
 *.egg
 venv/
 .venv/
+ENV/
+env.bak/
+venv.bak/
 
-# Logs (keep structure, ignore content)
+# Database files
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Logs
 *.log
+logs/
+
+# Backup directories
+backups/
+backup_*/
+*.backup
+
+# Internal documentation
+*SESSION-PROMPT*
+*overdracht*
+*DEVELOPMENT-PROTOCOLS*
+
+# Configuration files with secrets
+config.ini
+.config/
+settings.local.*
+
+# Environment variables
+.env
+.env.local
+.env.production
+.env.test
 
 # IDE
 .vscode/
@@ -40,9 +72,12 @@ desktop.ini
 # Node (if any)
 node_modules/
 
-# Environment
-.env
-.env.local
+# Python build artifacts
+MANIFEST
+*.pyc
+*.pyo
+*.pyd
+.installed.cfg
 
 # Keep data directories but ignore large files
 # (Force add important data files with git add -f)
