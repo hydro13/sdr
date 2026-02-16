@@ -1,18 +1,26 @@
 # Claude SDR Control -- AI-Powered Software Defined Radio
 
-> **28-year dream realized**: AI-powered aircraft tracking with PortaPack H2 + HackRF One
+> **28-year dream realized**: AI-powered aircraft tracking and radio decoding with PortaPack H2 + HackRF One
 
 ![Dashboard Home](screenshots/screenshot-home.png)
 
 ## Overview
 
-Claude SDR Control is an advanced software-defined radio system that combines the power of PortaPack H2/HackRF One hardware with AI-driven automation. The system provides real-time aircraft tracking, a serial gateway for multi-client SDR access, and a modular architecture for expanding to additional radio applications.
+Claude SDR Control is an advanced software-defined radio system that combines PortaPack H2/HackRF One hardware with AI-driven automation. The system provides real-time aircraft tracking, FM radio playback, signal reconnaissance, and a modular architecture supporting 12 radio applications -- all controllable through a web dashboard.
 
 ## Screenshots
 
 | Dashboard | ADS-B Tracking | Gateway |
 |-----------|---------------|---------|
 | ![Home](screenshots/screenshot-home.png) | ![ADS-B](screenshots/screenshot-adsb.png) | ![Gateway](screenshots/screenshot-gateway.png) |
+
+| RDS Decoder | Weather Station | Recon Scanner |
+|-------------|-----------------|---------------|
+| ![RDS](screenshots/screenshot-rds.jpg) | ![Weather](screenshots/screenshot-weatherstation.jpg) | ![Recon](screenshots/screenshot-recon.jpg) |
+
+| SubGHz | APRS-RX |
+|--------|---------|
+| ![SubGHz](screenshots/screenshot-subghz.jpg) | ![APRS](screenshots/screenshot-aprs-rx.jpg) |
 
 ### Hardware Setup
 
@@ -23,41 +31,48 @@ Claude SDR Control is an advanced software-defined radio system that combines th
 ## Features
 
 ### Core Capabilities
-- **Live ADS-B Aircraft Tracking** -- Real-time aircraft monitoring with position data
-- **Serial Gateway** -- Multi-client WebSocket access to PortaPack H2
-- **Modular App Architecture** -- 12 radio applications planned, each with its own development track
+- **Live ADS-B Aircraft Tracking** -- Real-time aircraft monitoring with position data, flight paths, and animated replay
+- **FM Radio** -- Tune and listen to FM broadcast stations (87.5-108 MHz) directly in the browser
+- **HackRF Gateway** -- Direct USB IQ streaming from HackRF One with multi-client WebSocket access
+- **Serial Gateway** -- Multi-client WebSocket access to PortaPack H2 serial console
+- **7 IQ Decoders** -- Real-time signal processing pipelines for ADS-B, RDS, Weather, SubGHz, APRS, Recon, and FM Audio
 
 ### Advanced Features
-- **AI-Powered Control** -- Claude Code integration for intelligent automation
+- **AI-Powered Control** -- Claude Code integration for intelligent SDR automation
 - **Flight Track Replay** -- Animated playback with speed control (1x/5x/10x)
 - **WebSocket Broadcasting** -- Real-time data updates every 2 seconds
-- **Auto-Reconnect** -- Graceful handling of serial errors
+- **Web Audio Streaming** -- 48 kHz PCM audio over WebSocket for browser playback
+- **Per-App Dashboards** -- Dedicated web UIs for each radio application
+- **Three Data Source Modes** -- Replay (local cache), Serial (PortaPack), Gateway (HackRF direct)
 
 ## Hardware Requirements
 
 ### Primary Hardware
-- **PortaPack H2** -- Portable SDR platform
 - **HackRF One** -- Software-defined radio transceiver (1 MHz - 6 GHz)
+- **PortaPack H2** (optional) -- Portable SDR platform with touchscreen UI
 - **Antenna Kit** -- Appropriate antennas for target frequencies
 
 ### Optional Hardware
+- **Second HackRF One** -- For simultaneous multi-frequency operation
 - **GPS Module** -- For location-aware applications
 - **External Amplifier** -- For improved reception
-- **Directional Antennas** -- For specific frequency bands
 
 ## Software Requirements
 
 ### System Requirements
 - **Python 3.10+** -- Core runtime environment
 - **Operating System** -- Windows, macOS, or Linux
-- **Serial Port Access** -- USB connection to PortaPack H2
-- **Web Browser** -- Modern browser for dashboard access
+- **Web Browser** -- Modern browser for dashboard and FM radio audio
+- **libhackrf** -- HackRF USB library (for Gateway mode)
 
 ### Dependencies
-- FastAPI -- Web framework and API server
-- Uvicorn -- ASGI web server
+- FastAPI + Uvicorn -- Web framework and ASGI server
 - WebSockets -- Real-time communication
-- PySerial -- Serial port communication
+- NumPy + SciPy -- DSP signal processing for IQ decoders
+- pyhackrf2 -- HackRF One USB control
+- pyModeS -- ADS-B Mode-S message decoding
+- PySerial -- Serial port communication (PortaPack mode)
+- SQLAlchemy -- Configuration database
 
 ## Quick Start
 
@@ -72,63 +87,99 @@ cd sdr/
 pip install -r requirements.txt
 ```
 
-### 3. Configure Environment
+### 3. Start HackRF Gateway (for direct IQ streaming)
 ```bash
-cp config.example.env .env
-# Edit .env with your specific settings (serial port, etc.)
+cd claude-sdr-control/sdr-gateway/src/
+python gateway_service.py
 ```
+The gateway provides WebSocket IQ streaming at `ws://localhost:5053`.
 
-### 4. Connect Hardware
-- Connect PortaPack H2 to computer via USB
-  - **macOS/Linux**: Device appears as `/dev/ttyACM0` or `/dev/tty.usbserial-*`
-  - **Windows**: Device appears as `COM3` (or similar)
-- Ensure proper antenna connections
-- Power on PortaPack H2 in Normal Mayhem UI mode (NOT HackRF mode)
+### 4. Start Web Dashboard
+```bash
+cd claude-sdr-control/
+python sdr_web_server.py
+```
+Open **http://localhost:5051** in your browser.
 
-### 5. Start Serial Gateway
+### 5. Optional: Start Serial Gateway (for PortaPack serial console)
 ```bash
 cd serial-gateway/
 python gateway_service.py
 ```
-
-The gateway provides WebSocket access at `ws://localhost:5052/portapack`.
-
-### 6. Run Live Aircraft Tracking
-```bash
-cd claude-sdr-control/
-python live_aircraft_tracking.py
-```
+The serial gateway runs at `ws://localhost:5052/portapack`.
 
 ## Architecture
 
 ```
-┌─────────────────┐    ┌─────────────────┐    ┌─────────────────┐
-│  Client App 1   │    │  Client App 2   │    │  Client App 3   │
-│  (Python)       │    │  (JavaScript)   │    │  (Any language)  │
-└────────┬────────┘    └────────┬────────┘    └────────┬────────┘
-         │                      │                      │
-         └──────────────────────┴──────────────────────┘
-                                │
-                     WebSocket (port 5052)
-                                │
-                   ┌────────────▼────────────┐
-                   │    Serial Gateway       │
-                   │  (gateway_service.py)   │
-                   └────────────┬────────────┘
-                                │
-                     Serial (115200 baud)
-                                │
-                   ┌────────────▼────────────┐
-                   │   PortaPack H2          │
-                   │   + HackRF One          │
-                   └─────────────────────────┘
+┌─────────────────────────────────────────────────────────┐
+│              Web Browser (Dashboard / FM Radio)          │
+│           http://localhost:5051 + WebSocket              │
+└──────────────────────┬──────────────────────────────────┘
+                       │
+              REST API + WebSocket
+                       │
+┌──────────────────────▼──────────────────────────────────┐
+│          FastAPI Server (sdr_web_server.py)              │
+│  - Port 5051                                            │
+│  - IQ Decoder management (7 decoders)                   │
+│  - FM Audio WebSocket streaming (PCM 48kHz)             │
+│  - Per-app dashboards and APIs                          │
+│  - Three data source modes (replay/serial/gateway)      │
+└────────┬───────────────────────────────┬────────────────┘
+         │                               │
+    WebSocket IQ                    WebSocket Serial
+    (port 5053)                     (port 5052)
+         │                               │
+┌────────▼────────┐          ┌───────────▼───────────┐
+│  HackRF Gateway │          │   Serial Gateway      │
+│  (Direct USB)   │          │   (PortaPack Console)  │
+│  - IQ streaming │          │   - File reading       │
+│  - Multi-client │          │   - App management     │
+│  - Freq control │          │   - Serial commands    │
+└────────┬────────┘          └───────────┬───────────┘
+         │                               │
+    USB (libhackrf)               Serial (115200 baud)
+         │                               │
+┌────────▼────────┐          ┌───────────▼───────────┐
+│   HackRF One    │          │   PortaPack H2        │
+│   (SDR Radio)   │          │   + HackRF One        │
+└─────────────────┘          └───────────────────────┘
 ```
 
-### Component Overview
-- **Hardware Layer** -- PortaPack H2/HackRF One SDR platform
-- **Gateway Layer** -- Serial gateway for exclusive port access and multi-client WebSocket
-- **Application Layer** -- Python scripts and examples for SDR control
-- **Documentation Layer** -- Per-app roadmaps, TODO lists, and infrastructure guides
+### IQ Decoder Pipeline
+
+```
+HackRF One (USB) → Gateway (ws://5053) → IQ Decoder → Parser → Dashboard
+                                            │
+                                    ┌───────┴───────┐
+                                    │  7 Decoders:  │
+                                    │  - ADS-B      │
+                                    │  - FM Audio   │
+                                    │  - RDS        │
+                                    │  - Weather    │
+                                    │  - APRS       │
+                                    │  - Recon      │
+                                    │  - SubGHz     │
+                                    └───────────────┘
+```
+
+## Application Modules
+
+| Module | Frequency | Description | Status |
+| ------ | --------- | ----------- | ------ |
+| `adsb` | 1090 MHz | Aircraft tracking via ADS-B/Mode-S | **Production** |
+| `fm-radio` | 87.5-108 MHz | FM broadcast radio with browser audio | **Development** |
+| `rds` | 87.5-108 MHz | FM RDS data decoding (station names, text) | Active |
+| `recon` | Sweep | Frequency reconnaissance and signal scanning | Active |
+| `weatherstation` | 433/868 MHz | OOK/ASK weather sensor reception | Active |
+| `subghz` | 300-928 MHz | Sub-GHz protocol decoding | Active |
+| `aprs-rx` | 144.800 MHz | APRS packet reception (Bell 202 AFSK) | Active |
+| `looking-glass` | Configurable | Spectrum analysis and visualization | Development |
+| `aprs-tx` | 144.800 MHz | APRS packet transmission | Planning |
+| `siggen` | Configurable | Programmable signal generation | Planning |
+| `pocsag-tx` | Various | Pager protocol transmission | Planning |
+| `btle-rx` | 2.4 GHz | Bluetooth LE signal analysis | Planning |
+| `sonde` | 400-406 MHz | Radiosonde weather balloon tracking | Planning |
 
 ## Configuration
 
@@ -136,34 +187,79 @@ python live_aircraft_tracking.py
 ```bash
 SDR_PORT=/dev/ttyACM0          # macOS/Linux. Use COM3 on Windows
 SDR_WEB_PORT=5051              # Web dashboard port
-SDR_GATEWAY_PORT=5052          # WebSocket gateway port
+SDR_GATEWAY_PORT=5052          # Serial gateway port (PortaPack)
+SDR_HACKRF_PORT=5053           # HackRF IQ gateway port
 ```
 
 ### Device Configuration
-- **Baudrate**: 115200 (default)
-- **Timeout**: 5.0 seconds
-- **Buffer Size**: 8192 bytes
+- **Serial Baudrate**: 115200 (default)
+- **HackRF Sample Rate**: 2-20 MSPS (configurable per decoder)
+- **HackRF Gain**: LNA 0-40 dB, VGA 0-62 dB
 
-## Application Modules
+## Project Structure
 
-| Module | Description | Status |
-| ------ | ----------- | ------ |
-| `adsb` | Aircraft tracking via ADS-B signals | Production |
-| `aprs-rx` | APRS packet reception | Planning |
-| `aprs-tx` | APRS packet transmission | Planning |
-| `looking-glass` | Spectrum analysis and visualization | Planning |
-| `recon` | Frequency reconnaissance and scanning | Planning |
-| `siggen` | Programmable signal generation | Planning |
-| `rds` | FM RDS data broadcasting | Planning |
-| `weatherstation` | Weather data reception | Planning |
-| `pocsag-tx` | Pager protocol transmission | Planning |
-| `btle-rx` | Bluetooth LE signal analysis | Planning |
-| `subghz` | Sub-GHz protocol handling | Planning |
-| `sonde` | Radiosonde weather balloon tracking | Planning |
+```
+sdr/
+├── README.md                          # This file
+├── CLAUDE.md                          # AI assistant instructions
+├── LICENSE                            # MIT License
+├── screenshots/                       # Dashboard screenshots
+│
+├── serial-gateway/                    # PortaPack Serial Gateway (port 5052)
+│   └── gateway_service.py
+│
+└── claude-sdr-control/                # Main project
+    ├── sdr_web_server.py              # FastAPI server (port 5051)
+    ├── sdr_web_server.db              # SQLAlchemy config database
+    │
+    ├── sdr-gateway/src/               # HackRF IQ Gateway (port 5053)
+    │   ├── gateway_service.py
+    │   ├── hackrf_backend.py
+    │   ├── spectrum_analyzer.py
+    │   └── ...
+    │
+    ├── src/claude_sdr/
+    │   ├── decoders/                  # IQ signal decoders (7 decoders)
+    │   │   ├── base.py                # Base decoder (Gateway WebSocket client)
+    │   │   ├── adsb_decoder.py        # 1090 MHz Mode-S demodulation
+    │   │   ├── fm_audio_decoder.py    # FM broadcast → 48kHz PCM audio
+    │   │   ├── rds_decoder.py         # FM RDS subcarrier extraction
+    │   │   ├── weather_decoder.py     # 433/868 MHz OOK/ASK
+    │   │   ├── aprs_decoder.py        # 144.8 MHz Bell 202 AFSK
+    │   │   └── recon_decoder.py       # Frequency sweep + FFT
+    │   ├── parsers/                   # Data parsers
+    │   │   ├── adsb.py
+    │   │   ├── rds.py
+    │   │   ├── weatherstation.py
+    │   │   ├── subghz.py
+    │   │   ├── recon.py
+    │   │   └── aprs.py
+    │   └── controllers/
+    │       ├── portapack.py           # PortaPack serial control
+    │       └── unified.py             # Unified controller API
+    │
+    ├── static/                        # Web dashboards
+    │   ├── dashboard.html             # Main dashboard
+    │   ├── fm-radio.html              # FM Radio player
+    │   ├── adsb-dashboard.html        # ADS-B aircraft tracking
+    │   ├── rds-dashboard.html         # RDS decoder display
+    │   ├── recon-dashboard.html       # Recon scanner
+    │   ├── weatherstation-dashboard.html
+    │   ├── subghz-dashboard.html
+    │   ├── aprs-rx-dashboard.html
+    │   └── ar-view.html               # AR overlay view
+    │
+    └── apps/                          # Per-app development docs
+        ├── adsb/
+        ├── rds/
+        ├── recon/
+        ├── weatherstation/
+        └── ...                        # 12 app directories
+```
 
 ## Contributing
 
-We welcome contributions! Please see the app-specific TODO.md and ROADMAP.md files in `claude-sdr-control/apps/` for areas that need work.
+We welcome contributions! See the app-specific `TODO.md` and `ROADMAP.md` files in `claude-sdr-control/apps/` for areas that need work.
 
 ## License
 
@@ -178,7 +274,9 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 ### Software
 - **Claude Code** -- AI development assistant by Anthropic
 - **FastAPI** -- Modern web framework for Python APIs
-- **PySerial** -- Cross-platform serial port library
+- **pyModeS** -- ADS-B Mode-S decoding library
+- **pyhackrf2** -- HackRF One Python bindings
+- **SciPy** -- Scientific computing for DSP filters
 
 ### Community
 - **PortaPack Community** -- Firmware development and documentation
