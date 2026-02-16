@@ -1,5 +1,9 @@
 # Claude SDR Control -- AI-Powered Software Defined Radio
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.104+-green.svg)](https://fastapi.tiangolo.com/)
+
 > **28-year dream realized**: AI-powered aircraft tracking and radio decoding with PortaPack H2 + HackRF One
 
 ![Dashboard Home](screenshots/screenshot-home.png)
@@ -78,30 +82,45 @@ Claude SDR Control is an advanced software-defined radio system that combines Po
 
 ### 1. Clone Repository
 ```bash
-git clone <repository-url>
+git clone https://github.com/hydro13/sdr.git
 cd sdr/
 ```
 
-### 2. Install Dependencies
+### 2. Set Up Virtual Environment
+```bash
+python -m venv .venv
+source .venv/bin/activate  # Linux/macOS
+# or .venv\Scripts\activate on Windows
+```
+
+### 3. Install Dependencies
 ```bash
 pip install -r requirements.txt
 ```
 
-### 3. Start HackRF Gateway (for direct IQ streaming)
+### 4. Configure Environment (Optional)
 ```bash
-cd claude-sdr-control/sdr-gateway/src/
-python gateway_service.py
+cp config.example.env .env
+# Edit .env to set your hardware ports (e.g., SDR_PORT=/dev/ttyACM0)
 ```
-The gateway provides WebSocket IQ streaming at `ws://localhost:5053`.
 
-### 4. Start Web Dashboard
+### 5. Start Web Dashboard
 ```bash
 cd claude-sdr-control/
 python sdr_web_server.py
 ```
 Open **http://localhost:5051** in your browser.
 
-### 5. Optional: Start Serial Gateway (for PortaPack serial console)
+**Note:** The system starts in REPLAY mode by default, using cached data. No hardware required for initial testing!
+
+### 6. Optional: Start HackRF Gateway (for direct IQ streaming)
+```bash
+cd claude-sdr-control/sdr-gateway/src/
+python gateway_service.py
+```
+The gateway provides WebSocket IQ streaming at `ws://localhost:5053`.
+
+### 7. Optional: Start Serial Gateway (for PortaPack serial console)
 ```bash
 cd serial-gateway/
 python gateway_service.py
@@ -257,9 +276,58 @@ sdr/
         └── ...                        # 12 app directories
 ```
 
+## Current Status
+
+### Production Ready
+- **ADS-B Aircraft Tracking** — Fully functional with real-time updates and replay capability
+- **Web Dashboard** — Complete FastAPI-based web interface with WebSocket support
+- **HackRF Gateway** — Stable IQ streaming from HackRF One hardware
+- **Serial Gateway** — Reliable PortaPack H2 serial console access
+
+### Active Development
+- **FM Radio** — Browser-based audio streaming (functional, being refined)
+- **RDS Decoder** — FM RDS data extraction (working, needs UI improvements)
+- **Recon Scanner** — Frequency reconnaissance and signal detection
+- **Weather Station** — OOK/ASK weather sensor decoding
+- **APRS-RX** — Amateur radio packet reception
+- **SubGHz** — Sub-GHz protocol decoding
+
+### Experimental/Planning
+- **APRS-TX** — Amateur radio packet transmission
+- **Bluetooth LE** — BLE signal analysis
+- **Radiosonde Tracking** — Weather balloon monitoring
+- **Signal Generator** — Programmable RF signal generation
+
+### Platforms Tested
+- ✅ **macOS** (primary development platform)
+- ✅ **Linux** (Ubuntu, Debian tested)
+- 🔄 **Windows** (functional, occasional serial port issues)
+
 ## Contributing
 
-We welcome contributions! See the app-specific `TODO.md` and `ROADMAP.md` files in `claude-sdr-control/apps/` for areas that need work.
+We welcome contributions! This project represents a 28-year passion for combining AI with software-defined radio.
+
+### How to Contribute
+- 🐛 **Report bugs** using our [issue templates](.github/ISSUE_TEMPLATE/)
+- 💡 **Suggest features** for new radio protocols or improvements
+- 🚀 **Submit pull requests** for bug fixes or enhancements
+- 📚 **Improve documentation** and user guides
+- 🧪 **Test on different hardware** configurations
+
+### Areas We Need Help
+- New radio application modules
+- Mobile-responsive web interface improvements
+- Signal processing optimizations
+- Cross-platform testing and compatibility
+- Documentation and tutorials
+
+See our [Contributing Guide](CONTRIBUTING.md) for detailed information on:
+- Development environment setup
+- Code style guidelines
+- Hardware requirements (or how to develop without hardware!)
+- Pull request process
+
+**Note:** You don't need SDR hardware to contribute! The REPLAY mode allows full development using cached data.
 
 ## License
 

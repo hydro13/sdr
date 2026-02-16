@@ -8,6 +8,12 @@ websockets>=12.0
 # Serial communication with SDR hardware
 pyserial>=3.5
 
+# HackRF USB control
+pyhackrf2
+
+# ADS-B Mode-S decoding
+pyModeS
+
 # Database and data handling
 sqlalchemy>=2.0.0
 alembic>=1.12.0

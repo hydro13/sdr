@@ -3,6 +3,7 @@ __pycache__/
 *.py[cod]
 *$py.class
 *.so
+*.so.*
 .Python
 build/
 develop-eggs/
@@ -40,6 +41,7 @@ logs/
 backups/
 backup_*/
 *.backup
+*.bak
 
 # Internal documentation
 *SESSION-PROMPT*
