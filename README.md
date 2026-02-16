@@ -331,9 +331,35 @@ See our [Contributing Guide](CONTRIBUTING.md) for detailed information on:
 
 ## Roadmap
 
-This project is evolving into an **AI Radio Intelligence System** — an autonomous platform where AI monitors, classifies, and interprets radio signals in real-time using multiple SDR devices.
+This project is evolving into an **AI Radio Intelligence System** — transforming from single-SDR signal processing into a comprehensive, AI-powered radio monitoring platform.
 
-See **[RADIO-BRAIN-ROADMAP.md](RADIO-BRAIN-ROADMAP.md)** for the full technical roadmap.
+### Vision: The AI Radio Brain
+Claude (the AI assistant) will become the "Radio Brain" that continuously monitors the radio spectrum, automatically identifies and classifies signals, learns patterns, detects anomalies, and provides intelligent insights about radio activity.
+
+### 4-Phase Evolution Plan
+
+**Phase 1: Multi-SDR Gateway** *(4-6 weeks)*  
+Extend gateway to handle 2+ HackRF devices simultaneously with role-based assignment (Monitor/Scanner). Enable concurrent operations like ADS-B tracking + ATC monitoring.
+
+**Phase 2: Spectrum Intelligence** *(6-8 weeks)*  
+Wideband FFT spectrum sweeping, signal detection, SQLite database logging, waterfall visualization, and baseline pattern learning.
+
+**Phase 3: Classification & Recognition** *(8-10 weeks)*  
+Modulation recognition (AM/FM/OOK/FSK/LoRa), Dutch/Belgian frequency allocation database, protocol fingerprinting, and auto-decoder activation.
+
+**Phase 4: AI Radio Brain** *(8-12 weeks)*  
+Full AI integration where Claude analyzes spectrum data, learns patterns, detects anomalies, provides natural language insights, and makes intelligent SDR control decisions.
+
+### End State Capabilities
+- Dual-HackRF intelligent spectrum surveillance
+- Automatic signal classification for 50+ protocols  
+- AI-powered anomaly detection and pattern learning
+- Natural language radio environment summaries
+- Cross-signal correlation and network discovery
+- Autonomous SDR tuning and decoder activation
+
+**📋 Full Technical Roadmap**: [RADIO-BRAIN-ROADMAP.md](RADIO-BRAIN-ROADMAP.md)  
+*Comprehensive 4-phase plan with architecture, APIs, implementation strategy, and success metrics.*
 
 ## License
 
