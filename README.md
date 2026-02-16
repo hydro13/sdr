@@ -329,6 +329,12 @@ See our [Contributing Guide](CONTRIBUTING.md) for detailed information on:
 
 **Note:** You don't need SDR hardware to contribute! The REPLAY mode allows full development using cached data.
 
+## Roadmap
+
+This project is evolving into an **AI Radio Intelligence System** — an autonomous platform where AI monitors, classifies, and interprets radio signals in real-time using multiple SDR devices.
+
+See **[RADIO-BRAIN-ROADMAP.md](RADIO-BRAIN-ROADMAP.md)** for the full technical roadmap.
+
 ## License
 
 This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
