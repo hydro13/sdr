@@ -88,4 +88,4 @@ MANIFEST
 
 # Keep data directories but ignore large files
 # (Force add important data files with git add -f)
-claude-sdr-control/logs/
+claude-sdr-control/logs/screenshots/portapack-closeup.jpg
