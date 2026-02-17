@@ -47,6 +47,11 @@ backup_*/
 *SESSION-PROMPT*
 *overdracht*
 *DEVELOPMENT-PROTOCOLS*
+CLAUDE.md
+INDEX.md
+cloc.md
+tree.md
+portapack-h2.md
 
 # Configuration files with secrets
 config.ini
