@@ -67,7 +67,7 @@ Claude SDR Control is an advanced software-defined radio system that combines Po
 - **Python 3.10+** -- Core runtime environment
 - **Operating System** -- Windows, macOS, or Linux
 - **Web Browser** -- Modern browser for dashboard and FM radio audio
-- **libhackrf** -- HackRF USB library (for Gateway mode)
+- **libhackrf** -- HackRF USB library (for Gateway mode). On Windows, put `hackrf-0.dll` (conda-forge package `libhackrf0`) and its dependencies in `Library\bin` of the Python environment, or in a folder on `PATH`
 
 ### Dependencies
 - FastAPI + Uvicorn -- Web framework and ASGI server

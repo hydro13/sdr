@@ -851,7 +851,7 @@ async def gateway_update_loop():
                     # Check HackRF connection
                     hackrf_connected = False
                     try:
-                        hackrf_path = r"C:\Users\stati\radioconda\Library\bin\hackrf_info.exe"
+                        hackrf_path = Path(sys.prefix) / 'Library' / 'bin' / 'hackrf_info.exe'
                         if not Path(hackrf_path).exists():
                             hackrf_path = 'hackrf_info'
                         result = subprocess.run([hackrf_path], capture_output=True, timeout=2)
@@ -3697,8 +3697,8 @@ async def get_gateway_status(db: Session = Depends(get_db)):
         # Check HackRF connection (via subprocess check)
         hackrf_connected = False
         try:
-            # Try full radioconda path first (Windows)
-            hackrf_path = r"C:\Users\stati\radioconda\Library\bin\hackrf_info.exe"
+            # Try the Python environment first (Windows, conda layout)
+            hackrf_path = Path(sys.prefix) / 'Library' / 'bin' / 'hackrf_info.exe'
             if not Path(hackrf_path).exists():
                 # Fallback to PATH search
                 hackrf_path = 'hackrf_info'
