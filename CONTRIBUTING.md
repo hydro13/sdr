@@ -252,8 +252,9 @@ sdr/
 
 ### Automated Tests
 
-Run the test suite:
+Run the test suite (no hardware needed, it uses synthetic signals):
 ```bash
+cd claude-sdr-control/
 pytest
 ```
 

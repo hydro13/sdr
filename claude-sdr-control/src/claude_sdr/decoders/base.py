@@ -119,7 +119,7 @@ class BaseDecoder:
                     logger.info(f"[{self.name}] {msg}")
 
                     # Check for errors or conflicts
-                    if status_data.get('status') == 'error':
+                    if 'error' in (status_data.get('status'), status_data.get('type')):
                         logger.error(f"[{self.name}] Gateway error: {msg}")
                         self.active = False
                         return
@@ -130,6 +130,9 @@ class BaseDecoder:
                         logger.warning(f"[{self.name}] Frequency mismatch! "
                                        f"Requested {self.frequency/1e6:.3f} MHz, "
                                        f"Gateway confirmed {confirmed_freq/1e6:.3f} MHz")
+
+                    # The gateway keeps its own rate if it was already streaming
+                    self.sample_rate = status_data.get('sample_rate', self.sample_rate)
 
                 # Small delay to let HackRF settle after frequency change
                 await asyncio.sleep(0.2)

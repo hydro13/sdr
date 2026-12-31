@@ -329,13 +329,11 @@ class HackRFBackend:
             loop = asyncio.get_event_loop()
 
             # read_samples() handles start_rx/stop_rx internally in pyhackrf2
-            samples = await loop.run_in_executor(None, self.device.read_samples, num_samples)
+            await loop.run_in_executor(None, self.device.read_samples, num_samples)
 
-            # Convert to bytes if numpy array
-            if isinstance(samples, np.ndarray):
-                samples_bytes = samples.tobytes()
-            else:
-                samples_bytes = bytes(samples)
+            # read_samples() returns complex floats with a wrong offset. The
+            # untouched int8 data that clients expect stays in device.buffer.
+            samples_bytes = bytes(self.device.buffer)
 
             logger.debug(f"✅ Read {len(samples_bytes)} bytes ({len(samples_bytes)//2} IQ samples)")
 

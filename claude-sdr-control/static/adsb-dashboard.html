@@ -248,6 +248,7 @@
                 </div>
             </div>
             <button class="btn" id="btn-live" onclick="setMode('live')">LIVE</button>
+            <button class="btn" id="btn-hackrf" onclick="setMode('hackrf')">HACKRF</button>
             <button class="btn btn-active" id="btn-replay" onclick="setMode('replay')">REPLAY</button>
             <button class="btn" onclick="downloadLog()">DOWNLOAD</button>
             <button class="btn btn-danger" onclick="clearAircraft()">CLEAR</button>
@@ -412,6 +413,7 @@
 
                         if (aircraftMarkers[key]) {
                             aircraftMarkers[key].setLatLng(pos);
+                            aircraftMarkers[key].setIcon(getAircraftIcon(ac.heading || 0));
                             aircraftMarkers[key].setPopupContent(getPopupContent(ac));
                         } else {
                             const marker = L.marker(pos, { icon: getAircraftIcon(ac.heading || 0) })
@@ -452,23 +454,33 @@
             }
         }, 30000);
 
+        // live = PortaPack via serial, hackrf = own decoder via the gateway
+        const modeEndpoints = {
+            live: '/api/mode/serial',
+            replay: '/api/mode/replay',
+            hackrf: '/api/decoder/start/adsb'
+        };
+
+        function showMode(mode) {
+            currentMode = mode === 'replay' ? 'replay' : 'live';
+            Object.keys(modeEndpoints).forEach(name => {
+                document.getElementById(`btn-${name}`).classList.toggle('btn-active', name === mode);
+            });
+        }
+
         async function setMode(mode) {
             try {
-                const response = await fetch('/api/status');
-                const status = await response.json();
-
-                const isReplay = status.replay_mode;
-                const wantReplay = (mode === 'replay');
-
-                if (isReplay !== wantReplay) {
-                    await fetch('/api/replay/toggle', { method: 'POST' });
-                }
-
-                currentMode = mode;
-                document.getElementById('btn-live').classList.toggle('btn-active', mode === 'live');
-                document.getElementById('btn-replay').classList.toggle('btn-active', mode === 'replay');
-
+                await fetch(modeEndpoints[mode], { method: 'POST' });
+                showMode(mode);
                 console.log(`[OK] Switched to ${mode.toUpperCase()} mode`);
+
+                if (mode === 'hackrf') {
+                    await new Promise(resolve => setTimeout(resolve, 2000));
+                    const status = await (await fetch('/api/mode')).json();
+                    if (status.active_decoder === 'adsb' && !status.decoder_status?.active) {
+                        alert('No HackRF data. Check that the gateway is running and the HackRF is connected.');
+                    }
+                }
             } catch (error) {
                 console.error('[ERROR] Failed to switch mode:', error);
             }
@@ -515,10 +527,8 @@
                 const response = await fetch('/api/status');
                 const status = await response.json();
 
-                currentMode = status.replay_mode ? 'replay' : 'live';
-
-                document.getElementById('btn-live').classList.toggle('btn-active', !status.replay_mode);
-                document.getElementById('btn-replay').classList.toggle('btn-active', status.replay_mode);
+                const modes = { replay: 'replay', gateway: 'hackrf', serial: 'live' };
+                showMode(modes[status.data_source_mode]);
             } catch (error) {
                 console.error('[ERROR] Failed to get status:', error);
             }
