@@ -83,7 +83,7 @@ class ADSBDecoder(BaseDecoder):
     # Pulses last 0.5 µs. At 2 MSPS that is one sample per pulse, and messages
     # that fall between two samples are lost. 4 MSPS avoids that.
     default_sample_rate = 4e6
-    default_lna_gain = 32
+    default_lna_gain = 40
     default_vga_gain = 40
 
     # Pulses must average this many times the quiet parts of the preamble.

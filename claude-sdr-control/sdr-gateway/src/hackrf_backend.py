@@ -27,13 +27,67 @@ Usage:
     await backend.disconnect()
 """
 
+import ctypes
 import logging
+import os
+import sys
+from pathlib import Path
 import numpy as np
 from typing import Optional, Dict, Any
 import asyncio
 
 # Configure logging
 logger = logging.getLogger('hackrf_backend')
+
+
+def find_windows_library() -> Optional[Path]:
+    """Find the HackRF DLL in the Python environment (conda layout) or on PATH."""
+    folders = [Path(sys.prefix) / 'Library' / 'bin']
+    folders += [Path(p) for p in os.environ.get('PATH', '').split(os.pathsep) if p]
+    for folder in folders:
+        for name in ('hackrf-0.dll', 'hackrf.dll', 'libhackrf.dll'):
+            if (folder / name).is_file():
+                return folder / name
+    return None
+
+
+def import_hackrf():
+    """
+    Import the HackRF class from pyhackrf2.
+
+    pyhackrf2 always loads 'libhackrf.so.0', a name that only exists on Linux.
+    On Windows, point that one load at the DLL while the module is imported.
+    """
+    library = find_windows_library() if sys.platform == 'win32' else None
+    if library is None:
+        from pyhackrf2 import HackRF
+        return HackRF
+
+    original = ctypes.CDLL
+
+    def load(name, *args, **kwargs):
+        if name == 'libhackrf.so.0':
+            name = str(library)
+        return original(name, *args, **kwargs)
+
+    ctypes.CDLL = load
+    try:
+        with os.add_dll_directory(str(library.parent)):
+            from pyhackrf2 import HackRF
+    finally:
+        ctypes.CDLL = original
+    return HackRF
+
+
+def close_device(device):
+    """
+    Close a pyhackrf2 device exactly once.
+
+    pyhackrf2 forgets to mark the device as closed and closes it again when the
+    object is destroyed. libhackrf has freed the device by then, which can crash.
+    """
+    device.close()
+    device._device_opened = False
 
 
 class HackRFError(Exception):
@@ -72,7 +126,7 @@ class HackRFBackend:
         self.pyhackrf_available = False
         try:
             global HackRF
-            from pyhackrf2 import HackRF
+            HackRF = import_hackrf()
             self.pyhackrf_available = True
             logger.info("pyhackrf2 library loaded successfully")
         except ImportError as e:
@@ -153,7 +207,7 @@ class HackRFBackend:
 
                 # Close device (blocking operation)
                 loop = asyncio.get_event_loop()
-                await loop.run_in_executor(None, self.device.close)
+                await loop.run_in_executor(None, close_device, self.device)
 
                 self.device = None
                 self.connected = False
@@ -381,7 +435,7 @@ class HackRFBackend:
         """Cleanup on object destruction"""
         if self.connected and self.device:
             try:
-                self.device.close()
+                close_device(self.device)
             except Exception:
                 pass
 
