@@ -79,6 +79,17 @@ def import_hackrf():
     return HackRF
 
 
+def close_device(device):
+    """
+    Close a pyhackrf2 device exactly once.
+
+    pyhackrf2 forgets to mark the device as closed and closes it again when the
+    object is destroyed. libhackrf has freed the device by then, which can crash.
+    """
+    device.close()
+    device._device_opened = False
+
+
 class HackRFError(Exception):
     """Base exception for HackRF-related errors"""
     pass
@@ -196,7 +207,7 @@ class HackRFBackend:
 
                 # Close device (blocking operation)
                 loop = asyncio.get_event_loop()
-                await loop.run_in_executor(None, self.device.close)
+                await loop.run_in_executor(None, close_device, self.device)
 
                 self.device = None
                 self.connected = False
@@ -424,7 +435,7 @@ class HackRFBackend:
         """Cleanup on object destruction"""
         if self.connected and self.device:
             try:
-                self.device.close()
+                close_device(self.device)
             except Exception:
                 pass
 

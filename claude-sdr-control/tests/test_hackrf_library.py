@@ -1,3 +1,4 @@
+import asyncio
 import ctypes
 import sys
 import types
@@ -61,3 +62,22 @@ def test_import_redirects_only_the_linux_name(tmp_path, monkeypatch):
     assert loaded == [str(dll), 'other.dll']
     assert ctypes.CDLL is fake_cdll
     monkeypatch.delitem(sys.modules, 'pyhackrf2', raising=False)
+
+
+def test_device_is_closed_only_once():
+    closed = []
+
+    class Device:                     # closes like pyhackrf2 1.0.3
+        _device_opened = True
+
+        def close(self):
+            if self._device_opened:
+                closed.append(True)
+                self.device_opened = False
+
+    backend = hackrf_backend.HackRFBackend()
+    device = backend.device = Device()
+    backend.connected = True
+    asyncio.run(backend.disconnect())
+    device.close()                    # pyhackrf2 does this on destruction
+    assert closed == [True]
