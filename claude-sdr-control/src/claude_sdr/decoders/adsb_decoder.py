@@ -2,21 +2,25 @@
 ADS-B Mode-S Decoder - Decodes aircraft transponder signals from 1090 MHz.
 
 Algorithm:
-1. Tune HackRF to 1090 MHz at 2 MSPS
+1. Tune HackRF to 1090 MHz at 4 MSPS
 2. AM demodulation (magnitude of IQ samples)
 3. Detect Mode-S preamble (8 µs pattern)
-4. Extract 56-bit (short) or 112-bit (long) messages
+4. Extract 112-bit extended squitters (DF17/DF18)
 5. CRC-24 validation
-6. Decode with pyModeS to get ICAO, position, altitude, speed, etc.
-7. Format as text lines compatible with existing ADSBParser
+6. Decode with pyModeS to get ICAO, callsign, altitude, speed, etc.
+7. Combine even/odd messages into a position (see position_tracker.py)
+8. Format as text lines compatible with existing ADSBParser
 
 Output format (same as PortaPack ADSB.TXT):
     20251121232500 8D76CEF3EA3CA85D073C08B291C3 ICAO:76CEF3 Alt:31000 Lat:50.9544982 Lon:4.3914794
 """
 
+import asyncio
 import logging
+import os
+import time
 from datetime import datetime
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 import numpy as np
 
@@ -26,11 +30,49 @@ logger = logging.getLogger(__name__)
 
 try:
     import pyModeS as pms
+    if not hasattr(pms, 'adsb'):
+        # Version 3 removed the functions used here
+        raise ImportError("pyModeS 2.x is required")
+    from .position_tracker import PositionTracker
     PYMODES_AVAILABLE = True
-except ImportError:
+except ImportError as e:
     pms = None
     PYMODES_AVAILABLE = False
-    logger.warning("pyModeS not available. Install with: pip install pyModeS")
+    logger.error(f"ADS-B decoding disabled: {e}. Install with: pip install 'pyModeS<3'")
+
+MESSAGE_BITS = 112
+PREAMBLE_HALF_BITS = 16           # 8 µs
+MESSAGE_HALF_BITS = PREAMBLE_HALF_BITS + 2 * MESSAGE_BITS
+
+
+def _crc_syndromes() -> np.ndarray:
+    """CRC-24 remainder per message bit; a valid message XORs to zero."""
+    syndromes = np.empty(MESSAGE_BITS, dtype=np.uint32)
+    remainder = 1
+    for bit in range(MESSAGE_BITS - 1, -1, -1):
+        syndromes[bit] = remainder
+        remainder <<= 1
+        if remainder & 0x1000000:
+            remainder ^= 0x1FFF409
+    return syndromes
+
+
+CRC_SYNDROMES = _crc_syndromes()
+
+
+def receiver_position_from_env() -> Optional[Tuple[float, float]]:
+    """Read SDR_RECEIVER_LAT / SDR_RECEIVER_LON, None if unset or invalid."""
+    lat, lon = os.getenv('SDR_RECEIVER_LAT'), os.getenv('SDR_RECEIVER_LON')
+    if not lat and not lon:
+        return None
+    try:
+        position = float(lat), float(lon)
+        if -90 <= position[0] <= 90 and -180 <= position[1] <= 180:
+            return position
+    except (TypeError, ValueError):
+        pass
+    logger.warning("[adsb] Ignoring invalid SDR_RECEIVER_LAT/SDR_RECEIVER_LON")
+    return None
 
 
 class ADSBDecoder(BaseDecoder):
@@ -38,21 +80,23 @@ class ADSBDecoder(BaseDecoder):
 
     name = "adsb"
     default_frequency = 1090e6     # 1090 MHz
-    default_sample_rate = 2e6      # 2 MSPS (standard for ADS-B)
+    # Pulses last 0.5 µs. At 2 MSPS that is one sample per pulse, and messages
+    # that fall between two samples are lost. 4 MSPS avoids that.
+    default_sample_rate = 4e6
     default_lna_gain = 32
     default_vga_gain = 40
 
-    # Mode-S preamble: 8 µs = 16 samples at 2 MSPS
-    # Pattern: 1010000101000000 (pulse positions at 0, 2, 7, 9 µs)
-    PREAMBLE_US = 8
-    LONG_MSG_BITS = 112
-    SHORT_MSG_BITS = 56
+    # Pulses must average this many times the quiet parts of the preamble.
+    # Kept low for weak signals; the CRC rejects false detections.
+    PREAMBLE_RATIO = 2.0
 
     def __init__(self):
         super().__init__()
         self.messages_decoded = 0
         self.crc_failures = 0
-        self.samples_per_bit = 2  # At 2 MSPS, 1 bit = 1 µs = 2 samples
+        self.positions_decoded = 0
+        self.receiver_position = receiver_position_from_env()
+        self.positions = PositionTracker(self.receiver_position) if PYMODES_AVAILABLE else None
 
     async def decode_iq(self, iq_samples: np.ndarray) -> List[str]:
         """
@@ -62,162 +106,70 @@ class ADSBDecoder(BaseDecoder):
         """
         if not PYMODES_AVAILABLE:
             return []
+        # In a thread, so the web server stays responsive
+        return await asyncio.to_thread(self._decode_block, iq_samples, time.monotonic())
 
-        # AM demodulation - compute magnitude (amplitude envelope)
-        magnitude = np.abs(iq_samples)
-
-        # Find messages in the magnitude signal
-        hex_messages = self._detect_messages(magnitude)
-
-        # Decode each message with pyModeS
+    def _decode_block(self, iq_samples: np.ndarray, received_at: float) -> List[str]:
+        """Decode one block of samples; received_at is in seconds."""
         lines = []
-        for hex_msg in hex_messages:
-            line = self._decode_message(hex_msg)
+        for sample, hex_msg in self._detect_messages(iq_samples):
+            line = self._decode_message(hex_msg, received_at + sample / self.sample_rate)
             if line:
                 lines.append(line)
-
         return lines
 
-    def _detect_messages(self, magnitude: np.ndarray) -> List[str]:
+    def _detect_messages(self, iq_samples: np.ndarray) -> List[Tuple[int, str]]:
         """
-        Detect Mode-S messages in magnitude (AM) signal.
+        Find valid extended squitters. Returns (start sample, hex message).
 
-        Uses preamble correlation and PPM bit extraction.
+        Every sample is tried as a message start, using array operations
+        because a Python loop cannot keep up with the sample rate.
         """
+        half = max(1, round(self.sample_rate / 2e6))  # samples per 0.5 µs
+        if len(iq_samples) < MESSAGE_HALF_BITS * half:
+            return []
+
+        # Remove the receiver's DC offset, then sum magnitude per 0.5 µs
+        magnitude = np.abs(iq_samples - iq_samples.mean())
+        if half > 1:
+            magnitude = np.convolve(magnitude, np.ones(half, magnitude.dtype), 'valid')
+        starts = len(magnitude) - (MESSAGE_HALF_BITS - 1) * half
+
+        def at(position):
+            return magnitude[position * half:position * half + starts]
+
+        # Preamble: pulses at 0, 1, 3.5 and 4.5 µs, quiet in between and after
+        pulses = (at(0) + at(2) + at(7) + at(9)) / 4
+        quiet = (at(4) + at(5) + at(11) + at(12) + at(13)) / 5
+        found = np.flatnonzero(pulses > self.PREAMBLE_RATIO * quiet)
+
+        # Data: a bit is 1 when its first half is stronger than its second.
+        # DF17 and DF18 both start with 100, which rules out most candidates.
+        for bit, expected in enumerate((True, False, False)):
+            first = found + (PREAMBLE_HALF_BITS + 2 * bit) * half
+            found = found[(magnitude[first] > magnitude[first + half]) == expected]
+
+        first = found[:, None] + (PREAMBLE_HALF_BITS + 2 * np.arange(MESSAGE_BITS)) * half
+        bits = magnitude[first] > magnitude[first + half]
+        downlink_format = bits[:, :5] @ np.array([16, 8, 4, 2, 1])
+        squitter = (downlink_format == 17) | (downlink_format == 18)
+        found, bits = found[squitter], bits[squitter]
+
+        remainder = np.bitwise_xor.reduce(np.where(bits, CRC_SYNDROMES, 0), axis=1)
+        valid = remainder == 0
+        self.crc_failures += int(np.count_nonzero(~valid))
+
         messages = []
-        spb = self.samples_per_bit  # Samples per bit (2 at 2 MSPS)
-        preamble_samples = self.PREAMBLE_US * spb  # 16 samples
-
-        # Minimum message length: preamble (16) + 56 bits (112 samples) = 128 samples
-        min_msg_samples = preamble_samples + self.SHORT_MSG_BITS * spb
-
-        if len(magnitude) < min_msg_samples:
-            return messages
-
-        # Compute adaptive noise threshold
-        noise_floor = np.median(magnitude)
-        threshold = noise_floor + 0.5 * np.std(magnitude)
-        if threshold < 0.01:
-            threshold = 0.01
-
-        # Scan for preambles
-        i = 0
-        end = len(magnitude) - preamble_samples - self.LONG_MSG_BITS * spb
-
-        while i < end:
-            # Quick check: first sample must be above threshold
-            if magnitude[i] < threshold:
-                i += 1
-                continue
-
-            # Check preamble pattern
-            if self._check_preamble(magnitude, i, spb, threshold):
-                # Try to extract long message (112 bits) first
-                msg_start = i + preamble_samples
-                bits = self._extract_bits(magnitude, msg_start, self.LONG_MSG_BITS, spb, threshold)
-
-                if bits is not None:
-                    hex_msg = self._bits_to_hex(bits)
-
-                    # Validate with CRC-24
-                    try:
-                        if pms.crc(hex_msg) == 0:
-                            messages.append(hex_msg)
-                            self.messages_decoded += 1
-                            # Skip past this message
-                            i = msg_start + self.LONG_MSG_BITS * spb
-                            continue
-                    except Exception:
-                        pass
-
-                    # Try short message (56 bits)
-                    hex_short = hex_msg[:14]  # 56 bits = 14 hex chars
-                    try:
-                        if len(hex_short) == 14 and pms.crc(hex_short) == 0:
-                            messages.append(hex_short)
-                            self.messages_decoded += 1
-                            i = msg_start + self.SHORT_MSG_BITS * spb
-                            continue
-                    except Exception:
-                        pass
-
-                    self.crc_failures += 1
-
-            i += 1
-
+        next_free = 0
+        for start, message_bits in zip(found[valid], bits[valid]):
+            if start < next_free:
+                continue  # same message, detected one sample later
+            messages.append((int(start), np.packbits(message_bits).tobytes().hex().upper()))
+            next_free = start + MESSAGE_HALF_BITS * half
+        self.messages_decoded += len(messages)
         return messages
 
-    def _check_preamble(self, mag: np.ndarray, pos: int, spb: int,
-                        threshold: float) -> bool:
-        """
-        Check if position contains Mode-S preamble.
-
-        Preamble pattern (8 µs):
-        Pulse at: 0, 1, 3.5, 4.5 µs (high)
-        Quiet at: 1.5, 2, 2.5, 3, 5, 5.5, 6, 6.5, 7, 7.5 µs (low)
-
-        At 2 MSPS (spb=2), sample positions:
-        High: 0,1, 2,3, 7,8, 9,10
-        Low:  3,4, 5,6, 10,11,12,13,14,15
-        """
-        # Preamble sample positions (high)
-        high_positions = [0, 1, 2, 3, 7, 8, 9, 10]
-        # Quiet zone positions (low)
-        low_positions = [4, 5, 6, 11, 12, 13, 14, 15]
-
-        # All high positions must be above threshold
-        for hp in high_positions:
-            if pos + hp >= len(mag) or mag[pos + hp] < threshold:
-                return False
-
-        # Compute mean of high and low
-        high_mean = np.mean([mag[pos + hp] for hp in high_positions])
-        low_mean = np.mean([mag[pos + lp] for lp in low_positions if pos + lp < len(mag)])
-
-        # High signals must be significantly stronger than low
-        if high_mean < 2.0 * low_mean:
-            return False
-
-        return True
-
-    def _extract_bits(self, mag: np.ndarray, start: int, num_bits: int,
-                      spb: int, threshold: float) -> Optional[List[int]]:
-        """
-        Extract bits using Pulse Position Modulation (PPM).
-
-        Each bit period is 1 µs (2 samples at 2 MSPS):
-        - Bit 1: high in first half, low in second half
-        - Bit 0: low in first half, high in second half
-        """
-        if start + num_bits * spb > len(mag):
-            return None
-
-        bits = []
-        for bit_idx in range(num_bits):
-            bit_start = start + bit_idx * spb
-
-            # Compare first half vs second half of bit period
-            first_half = mag[bit_start]
-            second_half = mag[bit_start + 1] if bit_start + 1 < len(mag) else 0
-
-            if first_half > second_half:
-                bits.append(1)
-            else:
-                bits.append(0)
-
-        return bits
-
-    def _bits_to_hex(self, bits: List[int]) -> str:
-        """Convert list of bits to hex string."""
-        hex_str = ""
-        for i in range(0, len(bits), 4):
-            nibble = bits[i:i+4]
-            if len(nibble) == 4:
-                val = nibble[0] * 8 + nibble[1] * 4 + nibble[2] * 2 + nibble[3]
-                hex_str += format(val, 'X')
-        return hex_str
-
-    def _decode_message(self, hex_msg: str) -> Optional[str]:
+    def _decode_message(self, hex_msg: str, received_at: float) -> Optional[str]:
         """
         Decode a Mode-S hex message using pyModeS.
 
@@ -249,22 +201,25 @@ class ADSBDecoder(BaseDecoder):
                     # Aircraft identification (callsign)
                     callsign = pms.adsb.callsign(hex_msg)
                     if callsign:
-                        fields.append(callsign.strip())
+                        # pyModeS writes spaces as underscores
+                        fields.append(callsign.replace('_', ' ').strip())
 
-                elif 9 <= tc <= 18:
-                    # Airborne position (with barometric altitude)
+                elif 5 <= tc <= 8:
+                    # Position and speed on the ground
+                    speed, heading, _, _ = pms.adsb.surface_velocity(hex_msg)
+                    if speed is not None:
+                        fields.append(f"Spd:{int(speed)}")
+                    if heading is not None:
+                        fields.append(f"Hdg:{int(heading)}")
+                    fields += self._position_fields(icao, hex_msg, received_at)
+
+                elif 9 <= tc <= 18 or 20 <= tc <= 22:
+                    # Airborne position (barometric or GNSS altitude)
                     alt = pms.adsb.altitude(hex_msg)
                     if alt is not None:
                         fields.append(f"Alt:{alt}")
 
-                    # Position requires two messages (odd/even), so we store the raw
-                    # hex for the parser. For single-message decoding we can use
-                    # the compact position if available.
-                    try:
-                        oe = pms.adsb.oe_flag(hex_msg)
-                        fields.append(f"OE:{oe}")
-                    except Exception:
-                        pass
+                    fields += self._position_fields(icao, hex_msg, received_at)
 
                 elif tc == 19:
                     # Airborne velocity
@@ -278,12 +233,6 @@ class ADSBDecoder(BaseDecoder):
                         if vrate is not None:
                             fields.append(f"Vrate:{int(vrate)}")
 
-                elif 20 <= tc <= 22:
-                    # Airborne position (with GNSS altitude)
-                    alt = pms.adsb.altitude(hex_msg)
-                    if alt is not None:
-                        fields.append(f"Alt:{alt}")
-
             # Format: timestamp hexdata ICAO:XXXXXX [fields...]
             fields_str = " ".join(fields)
             return f"{timestamp} {hex_msg} {fields_str}"
@@ -292,12 +241,21 @@ class ADSBDecoder(BaseDecoder):
             logger.debug(f"[adsb] Decode error: {e}")
             return None
 
+    def _position_fields(self, icao: str, hex_msg: str, received_at: float) -> List[str]:
+        position = self.positions.update(icao, hex_msg, received_at)
+        if position is None:
+            return []
+        self.positions_decoded += 1
+        return [f"Lat:{position[0]:.6f}", f"Lon:{position[1]:.6f}"]
+
     def get_status(self) -> dict:
         """Get ADS-B decoder status."""
         status = super().get_status()
         status.update({
             'messages_decoded': self.messages_decoded,
             'crc_failures': self.crc_failures,
+            'positions_decoded': self.positions_decoded,
+            'receiver_position_set': self.receiver_position is not None,
             'pymodes_available': PYMODES_AVAILABLE
         })
         return status

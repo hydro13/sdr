@@ -199,7 +199,7 @@ class ADSBParser:
 
         # Check for callsign (alphanumeric string without key)
         # It's usually 7-8 characters, all caps
-        callsign_match = re.search(r'\s([A-Z0-9]{3,8})(?:\s|$)', rest)
+        callsign_match = re.search(r'(?:^|\s)([A-Z0-9]{3,8})(?:\s|$)', rest)
         if callsign_match:
             potential_callsign = callsign_match.group(1)
             # Make sure it's not a field name we already parsed

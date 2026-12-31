@@ -120,6 +120,8 @@ python gateway_service.py
 ```
 The gateway provides WebSocket IQ streaming at `ws://localhost:5053`.
 
+To track aircraft directly from the HackRF, open the ADS-B dashboard and press **HACKRF**. Aircraft on the ground only appear once the receiver position is known: set `SDR_RECEIVER_LAT` and `SDR_RECEIVER_LON` in `.env`.
+
 ### 7. Optional: Start Serial Gateway (for PortaPack serial console)
 ```bash
 cd serial-gateway/
@@ -208,6 +210,8 @@ SDR_PORT=/dev/ttyACM0          # macOS/Linux. Use COM3 on Windows
 SDR_WEB_PORT=5051              # Web dashboard port
 SDR_GATEWAY_PORT=5052          # Serial gateway port (PortaPack)
 SDR_HACKRF_PORT=5053           # HackRF IQ gateway port
+SDR_RECEIVER_LAT=              # Receiver position in decimal degrees (optional)
+SDR_RECEIVER_LON=
 ```
 
 ### Device Configuration

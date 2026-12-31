@@ -25,6 +25,10 @@ import psutil
 import sys
 import numpy as np
 import websockets
+from dotenv import load_dotenv
+
+# Local settings (.env in the repository root); real environment variables win
+load_dotenv(Path(__file__).resolve().parent.parent / '.env')
 
 # Add sdr-gateway to path for SpectrumAnalyzer
 SDR_GATEWAY_PATH = Path(__file__).parent / 'sdr-gateway' / 'src'
