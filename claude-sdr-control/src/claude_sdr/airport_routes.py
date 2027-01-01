@@ -447,8 +447,9 @@ class NetworkRecorder:
             self.pressure.save(db)
             cleanup = now >= self._next_cleanup
             if cleanup:
+                # Days from the archive stay until the user removes them
                 db.query(ADSBNetworkTrack).filter(
-                    ADSBNetworkTrack.end_time < now - KEEP_FLIGHTS_DAYS * 86400).delete()
+                    ADSBNetworkTrack.source == 'adsb.fi', ADSBNetworkTrack.end_time < now - KEEP_FLIGHTS_DAYS * 86400).delete()
             db.commit()
         if cleanup:
             self._next_cleanup = now + 86400
