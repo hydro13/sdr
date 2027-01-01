@@ -125,6 +125,8 @@ To track aircraft directly from the HackRF, open the ADS-B dashboard and choose 
 - **Set antenna position** adds distance, direction and range per direction, and shows aircraft on the ground. The position is stored as `SDR_RECEIVER_LAT` and `SDR_RECEIVER_LON` in your local `.env`.
 - **Aircraft data** downloads a list of types, registrations and airlines (about 9 MB) into `claude-sdr-control/data/`. It contains information from the [Mictronics aircraft database](https://github.com/Mictronics/aircraft-database), made available under the [ODC Attribution License](https://opendatacommons.org/licenses/by/1-0/), via [tar1090-db](https://github.com/wiedehopf/tar1090-db).
 
+Outlined aircraft on the map were not received by your HackRF but by others: they come from [adsb.fi](https://adsb.fi), a community network. Switch them off with **Aircraft from adsb.fi** in the same menu. They never count in your list, history, range or statistics. The server asks adsb.fi at most once every 5 seconds for all browsers together, for the area around a fixed public point (`CENTER` in `network_aircraft.py`, Brussels Airport); your antenna position is not sent. adsb.fi allows this data for [personal, non-commercial use](https://github.com/adsbfi/opendata#terms) only.
+
 Flights, range and statistics received from the HackRF are kept in `claude-sdr-control/data/sdr.db`, flights for one year.
 
 ### 7. Optional: Start Serial Gateway (for PortaPack serial console)
@@ -250,6 +252,7 @@ sdr/
     │   ├── adsb_history.py            # Flights, range, statistics and alerts
     │   ├── adsb_api.py                # HTTP API of the aircraft page
     │   ├── aircraft_registry.py       # Type, registration and airline per aircraft
+    │   ├── network_aircraft.py        # Aircraft received by others, from adsb.fi
     │   ├── decoders/                  # IQ signal decoders (7 decoders)
     │   │   ├── base.py                # Base decoder (Gateway WebSocket client)
     │   │   ├── adsb_decoder.py        # 1090 MHz Mode-S demodulation

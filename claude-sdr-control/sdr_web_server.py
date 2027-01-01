@@ -46,6 +46,7 @@ from src.claude_sdr.parsers.subghz import SubGHzParser
 from src.claude_sdr.parsers.recon import ReconParser
 from src.claude_sdr.adsb_api import create_adsb_router
 from src.claude_sdr.adsb_history import ADSBHistory, emergency_text
+from src.claude_sdr.network_aircraft import NetworkAircraft, create_network_router
 from src.claude_sdr.aircraft_registry import AircraftRegistry
 from src.claude_sdr.decoders import (
     ADSBDecoder, ReconDecoder, RDSDecoder,
@@ -1120,6 +1121,7 @@ async def startup_event():
     aircraft_registry = AircraftRegistry(Path(__file__).parent / 'data' / 'aircraft.db')
     adsb_history = ADSBHistory(create_session_factory(), aircraft_registry, receiver_position_from_env())
     app.include_router(create_adsb_router(adsb_history, aircraft_registry, lambda: adsb_decoder, ENV_FILE))
+    app.include_router(create_network_router(NetworkAircraft(), adsb_history, aircraft_registry))
 
     # Initialize APRS parser
     global aprs_parser

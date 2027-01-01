@@ -2,6 +2,8 @@
 
 // Aircraft page. Live aircraft arrive over a WebSocket; everything else
 // (antenna, trails, range, history, statistics, alerts) comes from /api/adsb.
+// Aircraft of adsb.fi are only drawn on the map. The list, the trails and all
+// numbers are about what this receiver hears.
 
 // --- Helpers ---------------------------------------------------------------
 
@@ -111,7 +113,7 @@ function shapeOf(ac) {
 // --- State -----------------------------------------------------------------
 
 const settings = {
-    dark: true, labels: true, rings: true, trails: 'all', sort: 'distance', sound: false,
+    dark: true, labels: true, rings: true, network: true, trails: 'all', sort: 'distance', sound: false,
     seenAlert: null, view: null, ...JSON.parse(localStorage.getItem('adsb') || '{}')
 };
 const saveSettings = () => localStorage.setItem('adsb', JSON.stringify(settings));
@@ -122,6 +124,7 @@ let mode = null;                  // gateway, serial or replay
 let connected = false;
 let messageRate = null;
 let latest = {};                  // icao -> newest data of each listed aircraft
+let network = {};                 // icao -> aircraft from adsb.fi
 let selected = null;              // icao of the live aircraft in the card
 let pastFlight = null;            // stored flight in the card
 let following = false;
@@ -129,6 +132,15 @@ let followFrom = 0;
 let currentView = 'aircraft';
 
 const hasPosition = ac => ac.latitude != null && ac.longitude != null;
+/**
+ * Newest data of an aircraft. What this receiver hears comes first, except a
+ * position so old that the marker stands still while adsb.fi has a newer one.
+ */
+function known(icao) {
+    const own = latest[icao], other = network[icao];
+    if (own && other && (!hasPosition(own) || own.position_age > MAX_ESTIMATE_SECONDS)) return other;
+    return own || other;
+}
 const title = ac => ac.callsign || ac.registration || ac.icao;
 /** Second line of a list row: the best that the title does not already say. */
 const subtitle = ac => ac.operator || (ac.callsign && ac.registration) || ac.type_name || ac.icao;
@@ -174,6 +186,7 @@ function applySettings() {
     Object.values(planes).forEach(updateLook);
     Object.keys(trails).forEach(drawTrail);
     drawRings();
+    showNetworkStatus();
 }
 
 function drawRings() {
@@ -258,6 +271,9 @@ function animate() {
     if (zooming) return;
     const time = now();
     Object.values(planes).forEach(plane => {
+        // There can be hundreds of these, and they are small: fewer steps will do
+        if (plane.network && plane.icao !== selected && time - plane.drawn < 0.15) return;
+        plane.drawn = time;
         const position = L.latLng(estimate(plane.motion, time));
         plane.marker.setLatLng(position);
 
@@ -311,11 +327,16 @@ function updatePlane(ac) {
 }
 
 function updateLook(plane) {
-    const ac = latest[plane.icao];
+    const ac = known(plane.icao);
     if (!ac) return;
+    const color = altitudeColor(ac.altitude, ac.on_ground);
+    plane.network = Boolean(ac.network);
     plane.path.setAttribute('d', SHAPES[shapeOf(ac)]);
-    plane.path.setAttribute('fill', altitudeColor(ac.altitude, ac.on_ground));
-    setText(plane.tag, settings.labels || plane.icao === selected ? title(ac) : '');
+    plane.path.setAttribute('fill', color);
+    plane.path.style.stroke = plane.network ? color : '';
+    plane.root.classList.toggle('network', plane.network);
+    plane.marker.setZIndexOffset(plane.network ? -500 : 0);
+    setText(plane.tag, (settings.labels && !plane.network) || plane.icao === selected ? title(ac) : '');
     plane.root.classList.toggle('selected', plane.icao === selected);
     plane.root.classList.toggle('emergency', Boolean(ac.emergency));
 }
@@ -402,7 +423,8 @@ function updateTails() {
     if (zooming) return;
     Object.entries(trails).forEach(([icao, trail]) => {
         const last = trail.points.at(-1);
-        if (trail.tail && planes[icao]) {
+        // A position from adsb.fi is not part of what was received here
+        if (trail.tail && planes[icao] && !planes[icao].network) {
             trail.tail.setLatLngs([[last[1], last[2]], planes[icao].marker.getLatLng()]);
         }
     });
@@ -444,22 +466,18 @@ function connect() {
 function receive(data) {
     if (mode !== data.mode) {
         mode = data.mode;
+        loadNetwork();
         Object.keys(trails).forEach(removeTrail);
         document.querySelectorAll('[name=mode]').forEach(input => { input.checked = input.value === mode; });
     }
     messageRate = data.messages_per_second;
-    latest = Object.fromEntries(data.aircraft.map(ac => {
-        if (receiver && hasPosition(ac)) {
-            ac.from = distanceAndBearing(receiver, [ac.latitude, ac.longitude]);
-        }
-        return [ac.icao, ac];
-    }));
+    latest = byIcao(data.aircraft);
 
     data.aircraft.filter(hasPosition).forEach(ac => {
-        updatePlane(ac);
+        if (known(ac.icao) === ac) updatePlane(ac);
         if (mode !== 'replay') extendTrail(ac);
     });
-    Object.keys(planes).filter(icao => !latest[icao]).forEach(removePlane);
+    removeOldPlanes();
     Object.keys(trails).filter(icao => !latest[icao] && icao !== selected).forEach(removeTrail);
 
     if (firstData) {
@@ -471,6 +489,68 @@ function receive(data) {
     showStatus();
     updateList();
     if (selected) updateCard();
+}
+
+/** Index a list of aircraft, and add where they are seen from the antenna. */
+function byIcao(aircraft) {
+    return Object.fromEntries(aircraft.map(ac => {
+        if (receiver && hasPosition(ac)) {
+            ac.from = distanceAndBearing(receiver, [ac.latitude, ac.longitude]);
+        }
+        return [ac.icao, ac];
+    }));
+}
+
+function removeOldPlanes() {
+    Object.keys(planes).filter(icao => !known(icao) || !hasPosition(known(icao))).forEach(removePlane);
+}
+
+// --- Aircraft from adsb.fi -------------------------------------------------
+// The server asks adsb.fi, once for all browsers, when a page asks the server.
+
+const networkWanted = () => settings.network && mode !== null && mode !== 'replay';
+let networkTimer = null;
+let networkRequest = 0;
+let networkAvailable = null;        // null until the first answer
+let networkCredited = false;        // adsb.fi is named on the map
+
+async function loadNetwork() {
+    clearTimeout(networkTimer);
+    const request = ++networkRequest;
+    let data = { available: null, aircraft: [] }, wait = 5;
+    if (networkWanted() && !document.hidden) {
+        try {
+            data = await api('/api/adsb/network');
+            wait = data.interval;
+        } catch (error) {
+            console.error(error);
+            data.available = false;
+        }
+        if (request !== networkRequest) return;
+    }
+    networkAvailable = data.available;
+    data.aircraft.forEach(ac => { ac.network = true; });
+    network = byIcao(data.aircraft);
+    data.aircraft.filter(ac => known(ac.icao) === ac).forEach(updatePlane);
+    removeOldPlanes();
+    Object.values(planes).forEach(updateLook);
+    showNetworkStatus();
+    if (selected) updateCard();
+    if (networkWanted() && !document.hidden) networkTimer = setTimeout(loadNetwork, wait * 1000);
+}
+
+function showNetworkStatus() {
+    if (!map) return;
+    $('legend-network').hidden = !networkWanted();
+    if (networkWanted() !== networkCredited) {
+        networkCredited = networkWanted();
+        map.attributionControl[networkCredited ? 'addAttribution' : 'removeAttribution'](
+            'Aircraft: <a href="https://adsb.fi" target="_blank" rel="noopener">adsb.fi</a>');
+    }
+    setText($('network-status'), !settings.network ? 'Shows what other receivers around Brussels hear.'
+        : mode === 'replay' ? 'Not shown with the stored log.'
+            : networkAvailable === false ? 'adsb.fi does not answer right now. Trying again.'
+                : 'Outlined aircraft are heard by others. They do not count in your list, history, range or statistics.');
 }
 
 function showAllPlanes() {
@@ -597,7 +677,7 @@ function select(icao) {
     setFollowing(false);
     $('card').hidden = !icao;
     if (!icao) return;
-    buildCard(latest[icao]);
+    buildCard(known(icao));
     updateCard();
     if (planes[icao]) setFollowing(true);
     if (mode === 'replay') loadStoredTrack(icao);
@@ -639,8 +719,9 @@ function cardTop(name, close, ...buttons) {
 function buildCard(ac) {
     card = {
         icao: ac.icao, name: h('h1'), operator: h('div', { className: 'sub' }), type: h('div', { className: 'sub' }),
-        warning: h('div', { className: 'warning' }), profile: h('div', { className: 'profile' }),
+        warning: h('div', { className: 'warning' }), source: h('div', { className: 'source' }), profile: h('div', { className: 'profile' }),
         star: h('button', { className: 'star', title: 'Star: tell me when it is back' }),
+        sourceText: h('span'),
         fields: {
             altitude: field('Altitude'), climb: field('Vertical speed'), speed: field('Speed'),
             heading: field('Heading'), distance: field('Distance'), look: field('Where to look'),
@@ -649,16 +730,18 @@ function buildCard(ac) {
         }
     };
     card.star.onclick = () => attempt(async () => {
-        const on = !latest[card.icao]?.favourite;
+        const on = card.star.getAttribute('aria-pressed') !== 'true';
         await api(`/api/adsb/favourites/${card.icao}?on=${on}`, {});
+        if (known(card.icao)) known(card.icao).favourite = on;
         showStar(on);
     }, 'The star was not saved');
+    card.source.append(card.sourceText, h('a', { href: 'https://adsb.fi', target: '_blank', rel: 'noopener' }, 'adsb.fi'), '.');
     card.follow = h('button', { onclick: () => setFollowing(!following) }, 'Follow');
     card.replay = h('button', { onclick: () => startPlayer(trails[card.icao].points, shapeOf(ac)) }, 'Replay');
     const earlier = h('button', { onclick: () => searchHistory(card.icao) }, 'Earlier');
     earlier.title = 'Earlier flights of this aircraft';
     $('card').replaceChildren(
-        cardTop(card.name, () => select(null), card.star), card.operator, card.type, card.warning,
+        cardTop(card.name, () => select(null), card.star), card.operator, card.type, card.warning, card.source,
         h('dl', {}, ...Object.values(card.fields).map(each => each.element)),
         card.profile, h('div', { className: 'actions' }, card.follow, card.replay, earlier));
 }
@@ -670,7 +753,7 @@ function showStar(on) {
 }
 
 function updateCard() {
-    const ac = latest[selected];
+    const ac = known(selected);
     if (!ac) {
         // Out of range: keep the last data, but say so
         if (card.ac) setField(card.fields.age, 'Out of range');
@@ -685,6 +768,9 @@ function updateCard() {
     setText(card.type, ac.type_name || ac.type);
     card.warning.hidden = !ac.emergency;
     setText(card.warning, ac.emergency);
+    card.source.hidden = !ac.network;
+    setText(card.sourceText, latest[ac.icao] ? 'You hear this aircraft, but without a recent position. This is from '
+        : 'You do not hear this aircraft. This is from ');
     showStar(ac.favourite);
 
     const f = card.fields;
@@ -1297,6 +1383,7 @@ function bindControls() {
             settings[input.dataset.setting] = input.type === 'checkbox' ? input.checked : input.value;
             saveSettings();
             applySettings();
+            if (input.dataset.setting === 'network') loadNetwork();
         };
     });
     document.querySelectorAll('[name=mode]').forEach(input => { input.onchange = () => setMode(input.value); });
@@ -1349,6 +1436,10 @@ async function start() {
     const ticks = [0, 10000, 20000, 30000, 40000];
     $('legend-bar').style.background = `linear-gradient(90deg, ${
         Array.from({ length: 21 }, (_, i) => altitudeColor(i * 2000)).join(', ')})`;
+    document.querySelectorAll('#legend-network svg').forEach((image, index) => image.append(svg('path', {
+        d: SHAPES.jet, stroke: altitudeColor(36000), ...(index
+            ? { fill: 'none', 'stroke-width': 2.5 } : { fill: altitudeColor(36000), 'stroke-width': 0 })
+    })));
     $('legend-ticks').append(...ticks.map(feet => h('span', {}, feet ? number(feet) : '0 ft')));
     applySettings();
 
@@ -1367,6 +1458,7 @@ async function start() {
     showView('aircraft');
     connect();
     requestAnimationFrame(animate);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) loadNetwork(); });
     setInterval(updateTails, 250);
     setInterval(() => {
         // These keep growing while the page is open
