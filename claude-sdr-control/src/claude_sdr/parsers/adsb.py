@@ -10,7 +10,7 @@ import re
 import time
 from typing import Dict, List, Optional, Tuple
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 
 
 @dataclass
@@ -25,6 +25,9 @@ class Aircraft:
     speed: Optional[int] = None  # knots
     vertical_rate: Optional[int] = None  # ft/min
     squawk: Optional[str] = None  # transponder code
+    emergency: int = 0  # ADS-B emergency state, 0 = none
+    category: Optional[str] = None  # emitter category, e.g. A7 = rotorcraft
+    on_ground: bool = False
     last_seen: Optional[datetime] = None
     position_time: Optional[float] = None  # time.monotonic() when the position was parsed
     frames_received: int = 0
@@ -49,6 +52,7 @@ class Aircraft:
         if 'Alt' in fields:
             try:
                 self.altitude = int(fields['Alt'])
+                self.on_ground = False
             except ValueError:
                 pass
 
@@ -93,6 +97,18 @@ class Aircraft:
 
         if 'Squawk' in fields:
             self.squawk = fields['Squawk']
+
+        if 'Emerg' in fields:
+            try:
+                self.emergency = int(fields['Emerg'])
+            except ValueError:
+                pass
+
+        if 'Cat' in fields:
+            self.category = fields['Cat']
+
+        if fields.get('Gnd') == '1':
+            self.on_ground = True
 
         # Callsign is special - it's just text without a key
         # Example: "8D4D22B2234994B5CC52E08A5537 ICAO:4D22B2 RYR53EK"
@@ -265,7 +281,6 @@ class ADSBParser:
 
         # Filter by recency
         if recent_seconds:
-            from datetime import timedelta
             cutoff = datetime.now() - timedelta(seconds=recent_seconds)
             aircraft_list = [
                 ac for ac in aircraft_list
@@ -287,6 +302,12 @@ class ADSBParser:
     def get_aircraft_by_icao(self, icao: str) -> Optional[Aircraft]:
         """Get specific aircraft by ICAO code."""
         return self.aircraft.get(icao.upper())
+
+    def forget_older_than(self, seconds: float):
+        """Drop aircraft not heard for this long, so memory use stays bounded."""
+        cutoff = datetime.now() - timedelta(seconds=seconds)
+        self.aircraft = {icao: ac for icao, ac in self.aircraft.items()
+                         if ac.last_seen and ac.last_seen >= cutoff}
 
     def clear(self):
         """Clear all aircraft data."""
