@@ -222,9 +222,12 @@ class ADSBDecoder(BaseDecoder):
                     if callsign:
                         # pyModeS writes spaces as underscores
                         fields.append(callsign.replace('_', ' ').strip())
+                    # Emitter category: set A-D from the type code, then 0-7
+                    fields.append(f"Cat:{'DCBA'[tc - 1]}{pms.adsb.category(hex_msg)}")
 
                 elif 5 <= tc <= 8:
                     # Position and speed on the ground
+                    fields.append("Gnd:1")
                     speed, heading, _, _ = pms.adsb.surface_velocity(hex_msg)
                     if speed is not None:
                         fields.append(f"Spd:{int(speed)}")
@@ -251,6 +254,11 @@ class ADSBDecoder(BaseDecoder):
                             fields.append(f"Hdg:{int(heading)}")
                         if vrate is not None:
                             fields.append(f"Vrate:{int(vrate)}")
+
+                elif tc == 28 and int(hex_msg[8:10], 16) & 7 == 1:
+                    # Aircraft status: squawk and emergency state
+                    fields.append(f"Squawk:{pms.adsb.emergency_squawk(hex_msg)}")
+                    fields.append(f"Emerg:{pms.adsb.emergency_state(hex_msg)}")
 
             # Format: timestamp hexdata ICAO:XXXXXX [fields...]
             fields_str = " ".join(fields)

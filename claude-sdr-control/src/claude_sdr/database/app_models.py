@@ -286,8 +286,8 @@ class ADSBTrack(Base):
     duration_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
     waypoint_count: Mapped[int] = mapped_column(Integer, nullable=False)
 
-    # Track data (JSON array of waypoints)
-    # Format: [{"timestamp": "...", "lat": ..., "lon": ..., "alt": ..., "speed": ..., "heading": ...}, ...]
+    # Track data (JSON array of waypoints, compact because there are many)
+    # Format: [[unix time, lat, lon, altitude ft, speed kt, heading], ...]
     waypoints: Mapped[str] = mapped_column(Text, nullable=False)  # JSON-encoded
 
     # Statistics
@@ -308,3 +308,54 @@ class ADSBTrack(Base):
 
     def __repr__(self) -> str:
         return f"<ADSBTrack(icao={self.icao}, start={self.start_time}, waypoints={self.waypoint_count})>"
+
+
+class ADSBSetup(Base):
+    """
+    A period with one antenna setup, e.g. "window open".
+
+    Range and reception are stored per setup so setups can be compared.
+    The newest one is in use.
+    """
+    __tablename__ = "adsb_setups"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    started_at: Mapped[int] = mapped_column(Integer, nullable=False)  # unix time
+
+
+class ADSBReception(Base):
+    """ADS-B reception totals per setup and hour."""
+    __tablename__ = "adsb_reception"
+
+    setup_id: Mapped[int] = mapped_column(ForeignKey("adsb_setups.id"), primary_key=True)
+    hour: Mapped[int] = mapped_column(Integer, primary_key=True)  # unix time // 3600
+    seconds: Mapped[int] = mapped_column(Integer, default=0, nullable=False)  # time spent receiving
+    messages: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    positions: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
+
+class ADSBRange(Base):
+    """Farthest position received per setup, hour and compass sector."""
+    __tablename__ = "adsb_range"
+
+    setup_id: Mapped[int] = mapped_column(ForeignKey("adsb_setups.id"), primary_key=True)
+    hour: Mapped[int] = mapped_column(Integer, primary_key=True)
+    sector: Mapped[int] = mapped_column(Integer, primary_key=True)  # bearing // 5 degrees
+    distance_km: Mapped[float] = mapped_column(Float, nullable=False)
+    latitude: Mapped[float] = mapped_column(Float, nullable=False)
+    longitude: Mapped[float] = mapped_column(Float, nullable=False)
+    altitude: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    icao: Mapped[str] = mapped_column(String(6), nullable=False)
+
+
+class ADSBAlert(Base):
+    """Something worth telling the user about an aircraft."""
+    __tablename__ = "adsb_alerts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    time: Mapped[float] = mapped_column(Float, nullable=False, index=True)  # unix time
+    kind: Mapped[str] = mapped_column(String(20), nullable=False)  # emergency, favourite, nearby, military
+    icao: Mapped[str] = mapped_column(String(6), nullable=False)
+    callsign: Mapped[Optional[str]] = mapped_column(String(8), nullable=True)
+    detail: Mapped[str] = mapped_column(String(200), nullable=False)

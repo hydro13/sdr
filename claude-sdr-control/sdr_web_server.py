@@ -29,7 +29,8 @@ import websockets
 from dotenv import load_dotenv
 
 # Local settings (.env in the repository root); real environment variables win
-load_dotenv(Path(__file__).resolve().parent.parent / '.env')
+ENV_FILE = Path(__file__).resolve().parent.parent / '.env'
+load_dotenv(ENV_FILE)
 
 # Add sdr-gateway to path for SpectrumAnalyzer
 SDR_GATEWAY_PATH = Path(__file__).parent / 'sdr-gateway' / 'src'
@@ -43,10 +44,14 @@ from src.claude_sdr.parsers.rds import RDSParser
 from src.claude_sdr.parsers.weatherstation import WeatherStationParser
 from src.claude_sdr.parsers.subghz import SubGHzParser
 from src.claude_sdr.parsers.recon import ReconParser
+from src.claude_sdr.adsb_api import create_adsb_router
+from src.claude_sdr.adsb_history import ADSBHistory, emergency_text
+from src.claude_sdr.aircraft_registry import AircraftRegistry
 from src.claude_sdr.decoders import (
     ADSBDecoder, ReconDecoder, RDSDecoder,
     WeatherDecoder, APRSDecoder, FMAudioDecoder
 )
+from src.claude_sdr.decoders.adsb_decoder import receiver_position_from_env
 from src.claude_sdr.database import (
     init_database,
     get_db,
@@ -59,6 +64,7 @@ from src.claude_sdr.database import (
     UserNote,
     SpectrumPreset,
     get_database_info,
+    create_session_factory,
     log_activity,
     migrate_localstorage_settings,
     get_default_settings,
@@ -178,6 +184,10 @@ recon_parser: Optional[ReconParser] = None
 replay_mode: bool = True  # Toggle between LIVE and REPLAY mode (default: REPLAY to prevent blocking)
 update_interval: float = 2.0  # Update interval in seconds (configurable via API)
 aircraft_updated = asyncio.Event()  # Set when the ADS-B decoder has news
+adsb_history: Optional[ADSBHistory] = None  # Flights, range and alerts (set at startup)
+aircraft_registry: Optional[AircraftRegistry] = None  # Type and registration per aircraft
+ADSB_SAVE_INTERVAL = 30  # Seconds between writes of the ADS-B history
+ADSB_FORGET_AFTER = 600  # Seconds without messages before an aircraft leaves memory
 AIRCRAFT_MIN_INTERVAL = 0.1  # Gateway mode: most frequent ADS-B push to browsers (seconds)
 AIRCRAFT_SEND_TIMEOUT = 2.0  # Drop a browser that accepts no data for this long (seconds)
 live_update_interval: float = 10.0  # LIVE mode interval (slow! each read = 4 serial commands)
@@ -404,19 +414,35 @@ def safe_serial_read(read_func, tail_bytes=10000):
 
 # ========== Gateway Decoder Management ==========
 
+# Starting and stopping take seconds; without the lock two quick starts would
+# leave two decoders running, one of them out of control
+decoder_lock = asyncio.Lock()
+
+
 async def start_gateway_decoder(decoder_name: str):
-    """Start a Gateway IQ decoder for the specified app."""
+    """Start a Gateway IQ decoder for the specified app, instead of any running one."""
+    async with decoder_lock:
+        return await _start_gateway_decoder(decoder_name)
+
+
+async def stop_gateway_decoder():
+    """Stop the currently running Gateway decoder."""
+    async with decoder_lock:
+        await _stop_gateway_decoder()
+
+
+async def _start_gateway_decoder(decoder_name: str):
     global active_decoder, active_decoder_task
     global adsb_decoder, rds_decoder, weather_decoder, subghz_decoder, aprs_decoder, recon_decoder
 
     # Stop any running decoder first and wait for Gateway to fully release HackRF
     if active_decoder:
-        await stop_gateway_decoder()
+        await _stop_gateway_decoder()
         # Wait for Gateway to stop the old stream and release HackRF before retuning
         logger.info("[DECODER] Waiting for Gateway to release HackRF...")
         await asyncio.sleep(1.5)  # HackRF needs time to stop capture + retune
     else:
-        await stop_gateway_decoder()
+        await _stop_gateway_decoder()
 
     # Map decoder name to decoder instance and parser
     decoder_map = {
@@ -472,8 +498,7 @@ async def start_gateway_decoder(decoder_name: str):
     return True
 
 
-async def stop_gateway_decoder():
-    """Stop the currently running Gateway decoder."""
+async def _stop_gateway_decoder():
     global active_decoder, active_decoder_task
 
     if active_decoder_task and not active_decoder_task.done():
@@ -559,10 +584,16 @@ async def aircraft_update_loop():
                 aircraft_list = parser.get_aircraft_list(sort_by='last_seen')
             else:
                 aircraft_list = parser.get_aircraft_list(recent_seconds=60, sort_by='last_seen')
+            if data_source_mode == 'gateway':
+                # A single message may be noise that happened to look valid
+                aircraft_list = [ac for ac in aircraft_list if ac.frames_received > 1]
 
             # Prepare data for clients
             data = {
                 'timestamp': datetime.now().isoformat(),
+                'mode': data_source_mode,
+                'messages_per_second': adsb_history.messages_per_second() if data_source_mode == 'gateway' else None,
+                'last_alert': adsb_history.last_alert,
                 'aircraft_count': len(aircraft_list),
                 'aircraft': [
                     {
@@ -578,8 +609,14 @@ async def aircraft_update_loop():
                         if data_source_mode == 'gateway' and ac.position_time is not None else None,
                         'vertical_rate': ac.vertical_rate,
                         'squawk': ac.squawk,
+                        'emergency': emergency_text(ac),
+                        'category': ac.category,
+                        'on_ground': ac.on_ground,
                         'frames': ac.frames_received,
-                        'last_seen': ac.last_seen.isoformat() if ac.last_seen else None
+                        'last_seen': ac.last_seen.isoformat() if ac.last_seen else None,
+                        'operator': aircraft_registry.operator(ac.callsign, ac.icao),
+                        'favourite': ac.icao in adsb_history.favourites,
+                        **aircraft_registry.lookup(ac.icao)
                     }
                     for ac in aircraft_list
                 ]
@@ -602,6 +639,24 @@ async def aircraft_update_loop():
                 pass
         else:
             await asyncio.sleep(update_interval if data_source_mode == 'replay' else live_update_interval)
+
+async def adsb_history_loop():
+    """Record what the ADS-B decoder receives; write it to the database now and then."""
+    last_saved = time.monotonic()
+    while True:
+        await asyncio.sleep(1.0)
+        try:
+            if data_source_mode == 'gateway' and active_decoder == 'adsb' and adsb_decoder:
+                async with adsb_history.lock:
+                    adsb_history.observe(list(parser.aircraft.values()), adsb_decoder.messages_decoded,
+                                         adsb_decoder.positions_decoded, adsb_decoder.active)
+                parser.forget_older_than(ADSB_FORGET_AFTER)
+            if time.monotonic() - last_saved >= ADSB_SAVE_INTERVAL:
+                last_saved = time.monotonic()
+                async with adsb_history.lock:
+                    await asyncio.to_thread(adsb_history.flush)
+        except Exception as e:
+            logger.error(f"[ERROR] ADS-B history: {e}")
 
 async def aprs_update_loop():
     """Background task to update APRS station data and broadcast to clients"""
@@ -1060,6 +1115,12 @@ async def startup_event():
         # NOTE: We do NOT auto-start an app here. The user controls which app
         # runs on the PortaPack. Use /api/portapack/start_app to switch apps.
 
+    # Flights, range and alerts, next to the aircraft registry
+    global adsb_history, aircraft_registry
+    aircraft_registry = AircraftRegistry(Path(__file__).parent / 'data' / 'aircraft.db')
+    adsb_history = ADSBHistory(create_session_factory(), aircraft_registry, receiver_position_from_env())
+    app.include_router(create_adsb_router(adsb_history, aircraft_registry, lambda: adsb_decoder, ENV_FILE))
+
     # Initialize APRS parser
     global aprs_parser
     aprs_parser = APRSParser()
@@ -1075,6 +1136,7 @@ async def startup_event():
 
     # Start background update loops
     asyncio.create_task(aircraft_update_loop())
+    asyncio.create_task(adsb_history_loop())
     asyncio.create_task(aprs_update_loop())
     asyncio.create_task(rds_update_loop())
     asyncio.create_task(weatherstation_update_loop())
@@ -1094,6 +1156,9 @@ async def shutdown_event():
     await stop_gateway_decoder()
     await fm_radio_stop()
     logger.info("[OK] Gateway decoders stopped")
+    if adsb_history:
+        async with adsb_history.lock:
+            await asyncio.to_thread(adsb_history.flush)
 
     if portapack and portapack.connected:
         portapack.disconnect()

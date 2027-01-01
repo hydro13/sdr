@@ -35,7 +35,7 @@ Claude SDR Control is an advanced software-defined radio system that combines Po
 ## Features
 
 ### Core Capabilities
-- **Live ADS-B Aircraft Tracking** -- Real-time aircraft monitoring with position data, flight paths, and animated replay
+- **Live ADS-B Aircraft Tracking** -- Map with trails colored by altitude, distance and direction, range per antenna setup, flight history with replay, statistics, and alerts
 - **FM Radio** -- Tune and listen to FM broadcast stations (87.5-108 MHz) directly in the browser
 - **HackRF Gateway** -- Direct USB IQ streaming from HackRF One with multi-client WebSocket access
 - **Serial Gateway** -- Multi-client WebSocket access to PortaPack H2 serial console
@@ -120,7 +120,12 @@ python gateway_service.py
 ```
 The gateway provides WebSocket IQ streaming at `ws://localhost:5053`.
 
-To track aircraft directly from the HackRF, open the ADS-B dashboard and press **HACKRF**. Aircraft on the ground only appear once the receiver position is known: set `SDR_RECEIVER_LAT` and `SDR_RECEIVER_LON` in `.env`.
+To track aircraft directly from the HackRF, open the ADS-B dashboard and choose **HackRF** as the source in its menu. Two more things in that menu make the page complete:
+
+- **Set antenna position** adds distance, direction and range per direction, and shows aircraft on the ground. The position is stored as `SDR_RECEIVER_LAT` and `SDR_RECEIVER_LON` in your local `.env`.
+- **Aircraft data** downloads a list of types, registrations and airlines (about 9 MB) into `claude-sdr-control/data/`. It contains information from the [Mictronics aircraft database](https://github.com/Mictronics/aircraft-database), made available under the [ODC Attribution License](https://opendatacommons.org/licenses/by/1-0/), via [tar1090-db](https://github.com/wiedehopf/tar1090-db).
+
+Flights, range and statistics received from the HackRF are kept in `claude-sdr-control/data/sdr.db`, flights for one year.
 
 ### 7. Optional: Start Serial Gateway (for PortaPack serial console)
 ```bash
@@ -242,6 +247,9 @@ sdr/
     │   └── ...
     │
     ├── src/claude_sdr/
+    │   ├── adsb_history.py            # Flights, range, statistics and alerts
+    │   ├── adsb_api.py                # HTTP API of the aircraft page
+    │   ├── aircraft_registry.py       # Type, registration and airline per aircraft
     │   ├── decoders/                  # IQ signal decoders (7 decoders)
     │   │   ├── base.py                # Base decoder (Gateway WebSocket client)
     │   │   ├── adsb_decoder.py        # 1090 MHz Mode-S demodulation
@@ -264,7 +272,7 @@ sdr/
     ├── static/                        # Web dashboards
     │   ├── dashboard.html             # Main dashboard
     │   ├── fm-radio.html              # FM Radio player
-    │   ├── adsb-dashboard.html        # ADS-B aircraft tracking
+    │   ├── adsb-dashboard.html/.css/.js  # ADS-B aircraft tracking
     │   ├── rds-dashboard.html         # RDS decoder display
     │   ├── recon-dashboard.html       # Recon scanner
     │   ├── weatherstation-dashboard.html

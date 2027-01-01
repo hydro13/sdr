@@ -63,6 +63,16 @@ SessionLocal = sessionmaker(
 )
 
 
+def create_session_factory(url: str = DATABASE_URL) -> sessionmaker:
+    """
+    Session factory with its own connections, for work in other threads.
+
+    SessionLocal shares one connection, so a transaction in another thread
+    would mix with the ones of the web server.
+    """
+    return sessionmaker(bind=create_engine(url, connect_args={"check_same_thread": False}))
+
+
 def get_db() -> Generator:
     """
     Database session dependency for FastAPI.

@@ -3,820 +3,149 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>ADS-B Dashboard</title>
-
-    <!-- Leaflet CSS for maps -->
-    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-
-    <style>
-        * {
-            margin: 0;
-            padding: 0;
-            box-sizing: border-box;
-        }
-
-        body {
-            font-family: 'Consolas', 'Monaco', monospace;
-            background: #1e1e1e;
-            color: #d4d4d4;
-            overflow: hidden;
-        }
-
-        .container {
-            display: flex;
-            flex-direction: column;
-            height: 100vh;
-        }
-
-        .controls-bar {
-            background: #252526;
-            padding: 10px 15px;
-            border-bottom: 1px solid #007acc;
-            display: flex;
-            gap: 10px;
-            flex-wrap: wrap;
-            align-items: center;
-        }
-
-        .stats {
-            display: flex;
-            gap: 15px;
-            font-size: 12px;
-            flex: 1;
-        }
-
-        .stat {
-            padding: 4px 8px;
-            background: #1e1e1e;
-            border: 1px solid #007acc;
-            border-radius: 3px;
-        }
-
-        .stat-value {
-            font-weight: bold;
-            color: #4ec9b0;
-        }
-
-        .content {
-            flex: 1;
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 10px;
-            padding: 10px;
-            overflow: hidden;
-        }
-
-        .panel {
-            background: #252526;
-            border: 2px solid #007acc;
-            border-radius: 5px;
-            overflow: hidden;
-            display: flex;
-            flex-direction: column;
-        }
-
-        .panel-header {
-            background: #2d2d30;
-            padding: 10px;
-            border-bottom: 1px solid #007acc;
-            font-weight: bold;
-            color: #569cd6;
-        }
-
-        .panel-content {
-            flex: 1;
-            overflow: auto;
-            padding: 10px;
-        }
-
-        #map {
-            width: 100%;
-            height: 100%;
-        }
-
-        table {
-            width: 100%;
-            border-collapse: collapse;
-            font-size: 12px;
-        }
-
-        th {
-            background: #2d2d30;
-            padding: 8px;
-            text-align: left;
-            border-bottom: 1px solid #007acc;
-            color: #569cd6;
-            position: sticky;
-            top: 0;
-        }
-
-        td {
-            padding: 6px 8px;
-            border-bottom: 1px solid #3e3e42;
-        }
-
-        tr:hover {
-            background: #2a2d2e;
-        }
-
-        .altitude { color: #ce9178; }
-        .speed { color: #9cdcfe; }
-        .heading { color: #c586c0; }
-
-        /* Custom scrollbar */
-        ::-webkit-scrollbar {
-            width: 8px;
-            height: 8px;
-        }
-
-        ::-webkit-scrollbar-track {
-            background: #1e1e1e;
-        }
-
-        ::-webkit-scrollbar-thumb {
-            background: #424242;
-            border-radius: 4px;
-        }
-
-        ::-webkit-scrollbar-thumb:hover {
-            background: #4e4e4e;
-        }
-
-        /* Control buttons */
-        .btn {
-            padding: 6px 12px;
-            background: #2d2d30;
-            border: 2px solid #007acc;
-            color: #569cd6;
-            font-family: 'Consolas', monospace;
-            font-weight: bold;
-            cursor: pointer;
-            border-radius: 3px;
-            transition: all 0.2s;
-            font-size: 11px;
-        }
-
-        .btn:hover {
-            background: #007acc;
-            color: #ffffff;
-        }
-
-        .btn-active {
-            background: #007acc;
-            color: #ffffff;
-        }
-
-        .btn-danger {
-            border-color: #f48771;
-            color: #f48771;
-        }
-
-        .btn-danger:hover {
-            background: #f48771;
-            color: #1e1e1e;
-        }
-
-        .speed-btn {
-            padding: 6px 15px;
-            background: #2d2d30;
-            border: 2px solid #4ec9b0;
-            color: #4ec9b0;
-            font-family: 'Consolas', monospace;
-            font-weight: bold;
-            cursor: pointer;
-            border-radius: 3px;
-            transition: all 0.2s;
-            font-size: 11px;
-        }
-
-        .speed-btn:hover {
-            background: #4ec9b0;
-            color: #1e1e1e;
-        }
-
-        .replay-checkbox {
-            width: 16px;
-            height: 16px;
-            cursor: pointer;
-            accent-color: #4ec9b0;
-        }
-
-        /* Trail styling */
-        .aircraft-trail {
-            stroke: #4ec9b0;
-            stroke-width: 2;
-            fill: none;
-            opacity: 0.7;
-        }
-
-        .status-indicator {
-            display: inline-block;
-            width: 8px;
-            height: 8px;
-            border-radius: 50%;
-            margin-right: 5px;
-        }
-
-        .status-connected {
-            background: #4ec9b0;
-            box-shadow: 0 0 5px #4ec9b0;
-        }
-
-        .status-disconnected {
-            background: #f48771;
-            box-shadow: 0 0 5px #f48771;
-        }
-    </style>
+    <title>Aircraft</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+          integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+    <link rel="stylesheet" href="adsb-dashboard.css">
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" defer
+            integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+    <script src="adsb-dashboard.js" defer></script>
 </head>
 <body>
-    <div class="container">
-        <!-- Controls Bar (replaces full header) -->
-        <div class="controls-bar">
-            <div class="stats">
-                <div class="stat">
-                    <span class="status-indicator" id="status-dot"></span>
-                    Status: <span class="stat-value" id="portapack-status">CONNECTING...</span>
-                </div>
-                <div class="stat">
-                    Aircraft: <span class="stat-value" id="aircraft-count">0</span>
-                </div>
-                <div class="stat">
-                    Updates: <span class="stat-value" id="update-count">0</span>
-                </div>
-                <div class="stat">
-                    Last: <span class="stat-value" id="last-update">--:--:--</span>
-                </div>
-            </div>
-            <button class="btn" id="btn-live" onclick="setMode('live')">LIVE</button>
-            <button class="btn" id="btn-hackrf" onclick="setMode('hackrf')">HACKRF</button>
-            <button class="btn btn-active" id="btn-replay" onclick="setMode('replay')">REPLAY</button>
-            <button class="btn" onclick="downloadLog()">DOWNLOAD</button>
-            <button class="btn btn-danger" onclick="clearAircraft()">CLEAR</button>
-            <button class="speed-btn" id="speed-btn" onclick="cycleSpeed()">SPEED: 1x</button>
+    <main id="map-area">
+        <div id="map"></div>
+        <div id="legend" aria-label="Icon color shows altitude">
+            <span>Altitude</span>
+            <div><div id="legend-bar"></div><div id="legend-ticks"></div></div>
         </div>
-
-        <div class="content">
-            <div class="panel">
-                <div class="panel-header">
-                    AIRCRAFT LIST
-                </div>
-                <div class="panel-content">
-                    <table id="aircraft-table">
-                        <thead>
-                            <tr>
-                                <th id="replay-column">▶</th>
-                                <th>ICAO</th>
-                                <th>Callsign</th>
-                                <th>Alt (ft)</th>
-                                <th>Spd (kt)</th>
-                                <th>Hdg</th>
-                                <th>Position</th>
-                                <th>Frames</th>
-                            </tr>
-                        </thead>
-                        <tbody id="aircraft-tbody">
-                            <tr id="empty-row">
-                                <td colspan="8" style="text-align: center; color: #888;">
-                                    Waiting for data...
-                                </td>
-                            </tr>
-                        </tbody>
-                    </table>
-                </div>
+        <section id="card" hidden aria-label="Selected aircraft"></section>
+        <div id="toasts" role="status"></div>
+        <form id="place" class="floating" hidden>
+            <strong>Where is your antenna?</strong>
+            <p>Click the map or drag the marker. The position is stored on the receiver computer only.</p>
+            <div class="fields">
+                <label>Latitude <input id="place-lat" type="number" step="any" min="-90" max="90" required></label>
+                <label>Longitude <input id="place-lon" type="number" step="any" min="-180" max="180" required></label>
             </div>
-
-            <div class="panel">
-                <div class="panel-header">LIVE MAP</div>
-                <div class="panel-content" style="padding: 0;">
-                    <div id="map"></div>
-                </div>
+            <div class="actions">
+                <button type="button" id="place-cancel">Cancel</button>
+                <button class="primary">Save</button>
             </div>
+        </form>
+        <div id="player" class="floating" hidden>
+            <button id="player-toggle" aria-label="Pause">❚❚</button>
+            <span id="player-time"></span>
+            <input id="player-position" type="range" min="0" max="1000" value="0" aria-label="Position in the replay">
+            <button id="player-speed" title="Replay speed">30×</button>
+            <button id="player-close" aria-label="Stop replay">✕</button>
         </div>
-    </div>
-
-    <!-- Leaflet JS -->
-    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" defer></script>
-
-    <script>
-        // WebSocket connection
-        let ws = null;
-        let updateCount = 0;
-        let lastDataHash = null;
-        let aircraftMarkers = {};
-        let map = null;
-
-        // Initialize map
-        function initMap() {
-            if (typeof L === 'undefined') {
-                setTimeout(initMap, 100);
-                return;
-            }
-
-            map = L.map('map').setView([50.8503, 4.3517], 6);
-
-            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-                attribution: '&copy; OpenStreetMap contributors',
-                maxZoom: 18
-            }).addTo(map);
-
-            // Leaflet animates the markers itself while zooming
-            map.on('zoomstart', () => { zooming = true; });
-            map.on('zoomend', () => { zooming = false; });
-
-            console.log('[OK] Map initialized');
-        }
-
-        setTimeout(initMap, 100);
-
-        // Custom aircraft icon
-        function getAircraftIcon(heading = 0) {
-            return L.divIcon({
-                className: 'aircraft-marker',
-                html: `<svg width="24" height="24" viewBox="0 0 24 24" style="filter: drop-shadow(0 0 8px #ff6600); transform: rotate(${heading}deg); transform-origin: center;">
-                    <path fill="#ff6600" d="M21,16v-2l-8-5V3.5C13,2.67,12.33,2,11.5,2S10,2.67,10,3.5V9l-8,5v2l8-2.5V19l-2,1.5V22l3.5-1l3.5,1v-1.5L13,19v-5.5L21,16z"/>
-                </svg>`,
-                iconSize: [24, 24],
-                iconAnchor: [12, 12]
-            });
-        }
-
-        function connectWebSocket() {
-            const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-            const wsUrl = `${protocol}//${window.location.host}/ws/adsb`;  // Use versioned WebSocket endpoint
-
-            ws = new WebSocket(wsUrl);
-
-            ws.onopen = () => {
-                console.log('[OK] WebSocket connected');
-                document.getElementById('status-dot').className = 'status-indicator status-connected';
-                document.getElementById('portapack-status').textContent = 'CONNECTED';
-            };
-
-            ws.onmessage = (event) => {
-                const data = JSON.parse(event.data);
-                updateDashboard(data);
-            };
-
-            ws.onerror = (error) => {
-                console.error('[ERROR] WebSocket error:', error);
-            };
-
-            ws.onclose = () => {
-                console.log('[WARNING] WebSocket disconnected. Reconnecting in 3s...');
-                document.getElementById('status-dot').className = 'status-indicator status-disconnected';
-                document.getElementById('portapack-status').textContent = 'DISCONNECTED';
-                setTimeout(connectWebSocket, 3000);
-            };
-        }
-
-        const emptyRow = document.getElementById('empty-row');
-        const emptyCell = emptyRow.cells[0];
-
-        function updateDashboard(data) {
-            const dataHash = JSON.stringify(data.aircraft.map(ac => ({
-                icao: ac.icao,
-                lat: ac.latitude,
-                lon: ac.longitude,
-                alt: ac.altitude,
-                spd: ac.speed,
-                hdg: ac.heading
-            })));
-
-            if (dataHash !== lastDataHash) {
-                updateCount++;
-                lastDataHash = dataHash;
-            }
-
-            document.getElementById('aircraft-count').textContent = data.aircraft_count;
-            document.getElementById('update-count').textContent = updateCount;
-
-            const now = new Date();
-            document.getElementById('last-update').textContent = now.toLocaleTimeString();
-
-            updateTable(data.aircraft);
-
-            if (map && currentMode === 'live') {
-                updateMarkers(data.aircraft);
-            }
-        }
-
-        // Rows are kept and only changed cells are written. Updates arrive many
-        // times per second; rebuilding the table would swallow clicks.
-        const tableRows = {};
-
-        function updateTable(aircraft) {
-            const tbody = document.getElementById('aircraft-tbody');
-            const listed = new Set(aircraft.map(ac => ac.icao));
-
-            Object.keys(tableRows).forEach(icao => {
-                if (!listed.has(icao)) {
-                    tableRows[icao].row.remove();
-                    delete tableRows[icao];
-                }
-            });
-
-            if (aircraft.length === 0) {
-                setText(emptyCell, 'No aircraft detected yet...');
-                if (!emptyRow.isConnected) tbody.append(emptyRow);
-                return;
-            }
-            emptyRow.remove();
-
-            aircraft.forEach(ac => {
-                const entry = tableRows[ac.icao] || addTableRow(tbody, ac.icao);
-                const values = [
-                    ac.icao,
-                    ac.callsign || '-',
-                    ac.altitude ?? '-',
-                    ac.speed ?? '-',
-                    ac.heading != null ? `${ac.heading}°` : '-',
-                    hasPosition(ac) ? `${ac.latitude.toFixed(4)}, ${ac.longitude.toFixed(4)}` : '-',
-                    ac.frames
-                ];
-                values.forEach((value, i) => setText(entry.cells[i], value));
-                entry.checkbox.checked = activeReplays.hasOwnProperty(ac.icao);
-            });
-        }
-
-        function addTableRow(tbody, icao) {
-            const row = tbody.insertRow(0);      // newest aircraft on top
-            const checkbox = document.createElement('input');
-            checkbox.type = 'checkbox';
-            checkbox.className = 'replay-checkbox';
-            checkbox.dataset.icao = icao;
-            checkbox.onchange = () => toggleReplay(icao, checkbox.checked);
-            row.insertCell().append(checkbox);
-            const cells = ['', '', 'altitude', 'speed', 'heading', '', ''].map(name => {
-                const cell = row.insertCell();
-                cell.className = name;
-                return cell;
-            });
-            return tableRows[icao] = { row, checkbox, cells };
-        }
-
-        function setText(element, value) {
-            const text = String(value);
-            if (element.textContent !== text) element.textContent = text;
-        }
-
-        function hasPosition(ac) {
-            return ac.latitude != null && ac.longitude != null;
-        }
-
-        // --- Smooth movement -------------------------------------------------
-        // Between two received positions an aircraft is moved along its heading
-        // at its ground speed. When a new position differs from that estimate,
-        // the difference fades out instead of making the marker jump.
-        const MAX_ESTIMATE_SECONDS = 30;     // then the marker waits, faded
-        const CORRECTION_SECONDS = 0.5;      // time constant of the fade-out
-        const MAX_CORRECTION_METERS = 3000;  // larger differences do jump
-        const METERS_PER_DEGREE = 111195;
-        const KNOT = 0.514444;               // m/s
-
-        const flights = {};                  // icao -> latest position and motion
-        let zooming = false;
-
-        function updateMarkers(aircraft) {
-            const now = performance.now() / 1000;
-            const listed = new Set(aircraft.map(ac => ac.icao));
-
-            aircraft.filter(hasPosition).forEach(ac => {
-                updateFlight(ac, now);
-
-                const popup = getPopupContent(ac);
-                let marker = aircraftMarkers[ac.icao];
-                if (!marker) {
-                    marker = aircraftMarkers[ac.icao] = L.marker([ac.latitude, ac.longitude], { icon: getAircraftIcon(ac.heading || 0) })
-                        .addTo(map)
-                        .bindPopup(popup);
-                } else if (marker.getPopup().getContent() !== popup) {
-                    marker.setPopupContent(popup);
-                }
-            });
-
-            Object.keys(aircraftMarkers).forEach(icao => {
-                if (!listed.has(icao)) {
-                    map.removeLayer(aircraftMarkers[icao]);
-                    delete aircraftMarkers[icao];
-                }
-            });
-            Object.keys(flights).forEach(icao => {
-                if (!listed.has(icao)) delete flights[icao];
-            });
-        }
-
-        function updateFlight(ac, now) {
-            const old = flights[ac.icao];
-            const moving = ac.position_age != null && ac.speed != null && ac.heading != null;
-            const flight = {
-                lat: ac.latitude,
-                lon: ac.longitude,
-                time: now - (ac.position_age || 0),
-                speed: moving ? ac.speed * KNOT : 0,
-                heading: ac.heading || 0,
-                live: ac.position_age != null,
-                offset: [0, 0],
-                offsetTime: now
-            };
-            if (old) {
-                const samePosition = old.lat === flight.lat && old.lon === flight.lon;
-                // The age arrives with varying network delay; the smallest delay is the best estimate
-                if (samePosition && Math.abs(old.time - flight.time) < 1) {
-                    flight.time = Math.min(old.time, flight.time);
-                }
-                if (samePosition && old.time === flight.time
-                    && old.speed === flight.speed && old.heading === flight.heading) {
-                    return;
-                }
-                const shown = flightPosition(old, now);
-                const estimate = flightPosition(flight, now);
-                const offset = [shown[0] - estimate[0], shown[1] - estimate[1]];
-                const meters = METERS_PER_DEGREE * Math.hypot(
-                    offset[0], offset[1] * Math.cos(flight.lat * Math.PI / 180));
-                if (meters <= MAX_CORRECTION_METERS) flight.offset = offset;
-            }
-            flights[ac.icao] = flight;
-        }
-
-        // Estimated [lat, lon] at time now (in seconds)
-        function flightPosition(flight, now) {
-            const seconds = Math.min(Math.max(now - flight.time, 0), MAX_ESTIMATE_SECONDS);
-            const degrees = flight.speed * seconds / METERS_PER_DEGREE;
-            const heading = flight.heading * Math.PI / 180;
-            const fade = Math.exp(-(now - flight.offsetTime) / CORRECTION_SECONDS);
-            return [
-                flight.lat + degrees * Math.cos(heading) + flight.offset[0] * fade,
-                flight.lon + degrees * Math.sin(heading) / Math.cos(flight.lat * Math.PI / 180)
-                    + flight.offset[1] * fade
-            ];
-        }
-
-        function moveMarkers() {
-            requestAnimationFrame(moveMarkers);
-            if (!map || zooming || currentMode !== 'live') return;
-            const now = performance.now() / 1000;
-
-            Object.keys(flights).forEach(icao => {
-                const marker = aircraftMarkers[icao];
-                if (!marker || activeReplays.hasOwnProperty(icao)) return;
-                const flight = flights[icao];
-                const position = L.latLng(flightPosition(flight, now));
-                marker.setLatLng(position);
-
-                // Leaflet rounds to whole pixels; the icon itself makes up the
-                // rest, otherwise slow markers visibly step
-                const exact = map.project(position).subtract(map.getPixelOrigin());
-                const rest = exact.subtract(exact.round());
-                const icon = marker.getElement()?.querySelector('svg');
-                if (icon) {
-                    icon.style.transform =
-                        `translate(${rest.x.toFixed(2)}px, ${rest.y.toFixed(2)}px) rotate(${flight.heading}deg)`;
-                }
-                const lost = flight.live && now - flight.time > MAX_ESTIMATE_SECONDS;
-                const opacity = lost ? 0.4 : 1;
-                if (marker.options.opacity !== opacity) marker.setOpacity(opacity);
-            });
-        }
-
-        function getPopupContent(aircraft) {
-            let content = `<b>ICAO: ${aircraft.icao}</b><br>`;
-            if (aircraft.callsign) content += `Callsign: ${aircraft.callsign}<br>`;
-            if (aircraft.altitude != null) content += `Altitude: ${aircraft.altitude} ft<br>`;
-            if (aircraft.speed != null) content += `Speed: ${aircraft.speed} kt<br>`;
-            if (aircraft.heading !== null) content += `Heading: ${aircraft.heading}°<br>`;
-            content += `Frames: ${aircraft.frames}`;
-            return content;
-        }
-
-        connectWebSocket();
-
-        setInterval(() => {
-            if (ws && ws.readyState === WebSocket.OPEN) {
-                ws.send('ping');
-            }
-        }, 30000);
-
-        // live = PortaPack via serial, hackrf = own decoder via the gateway
-        const modeEndpoints = {
-            live: '/api/mode/serial',
-            replay: '/api/mode/replay',
-            hackrf: '/api/decoder/start/adsb'
-        };
-
-        function showMode(mode) {
-            currentMode = mode === 'replay' ? 'replay' : 'live';
-            Object.keys(modeEndpoints).forEach(name => {
-                document.getElementById(`btn-${name}`).classList.toggle('btn-active', name === mode);
-            });
-        }
-
-        async function setMode(mode) {
-            try {
-                await fetch(modeEndpoints[mode], { method: 'POST' });
-                showMode(mode);
-                console.log(`[OK] Switched to ${mode.toUpperCase()} mode`);
-
-                if (mode === 'hackrf') {
-                    await new Promise(resolve => setTimeout(resolve, 2000));
-                    const status = await (await fetch('/api/mode')).json();
-                    if (status.active_decoder === 'adsb' && !status.decoder_status?.active) {
-                        alert('No HackRF data. Check that the gateway is running and the HackRF is connected.');
-                    }
-                }
-            } catch (error) {
-                console.error('[ERROR] Failed to switch mode:', error);
-            }
-        }
-
-        async function downloadLog() {
-            try {
-                console.log('[INFO] Downloading log from PortaPack...');
-                const response = await fetch('/api/replay/download_log', { method: 'POST' });
-                const result = await response.json();
-
-                if (result.status === 'ok') {
-                    console.log(`[OK] Downloaded ${result.bytes} bytes to ${result.path}`);
-                    alert(`Log downloaded: ${result.bytes} bytes`);
-                } else {
-                    console.error('[ERROR]', result.message);
-                    alert('Download failed: ' + result.message);
-                }
-            } catch (error) {
-                console.error('[ERROR] Download failed:', error);
-                alert('Download failed: ' + error.message);
-            }
-        }
-
-        async function clearAircraft() {
-            if (confirm('Clear all aircraft data?')) {
-                try {
-                    await fetch('/api/clear', { method: 'POST' });
-
-                    if (map) {
-                        Object.values(aircraftMarkers).forEach(marker => map.removeLayer(marker));
-                    }
-                    aircraftMarkers = {};
-                    Object.keys(flights).forEach(icao => delete flights[icao]);
-
-                    console.log('[OK] Aircraft data cleared');
-                } catch (error) {
-                    console.error('[ERROR] Failed to clear data:', error);
-                }
-            }
-        }
-
-        async function updateModeButtons() {
-            try {
-                const response = await fetch('/api/status');
-                const status = await response.json();
-
-                const modes = { replay: 'replay', gateway: 'hackrf', serial: 'live' };
-                showMode(modes[status.data_source_mode]);
-            } catch (error) {
-                console.error('[ERROR] Failed to get status:', error);
-            }
-        }
-
-        updateModeButtons();
-
-        // Track replay system
-        let playbackSpeed = 1;
-        let activeReplays = {};
-        let animationFrame = null;
-        let currentMode = 'replay';
-
-        requestAnimationFrame(moveMarkers);
-
-        function cycleSpeed() {
-            if (playbackSpeed === 1) playbackSpeed = 5;
-            else if (playbackSpeed === 5) playbackSpeed = 10;
-            else playbackSpeed = 1;
-
-            document.getElementById('speed-btn').textContent = `SPEED: ${playbackSpeed}x`;
-            console.log(`[OK] Playback speed: ${playbackSpeed}x`);
-        }
-
-        async function toggleReplay(icao, enabled) {
-            if (enabled) {
-                activeReplays[icao] = { loading: true };
-
-                try {
-                    const response = await fetch(`/api/aircraft/${icao}/track`);
-                    const result = await response.json();
-
-                    if (result.status === 'ok') {
-                        if (result.track.length === 0) {
-                            console.log(`[WARNING] No track history for ${icao}`);
-                            delete activeReplays[icao];
-                            document.querySelector(`input[data-icao="${icao}"]`).checked = false;
-                            alert(`Aircraft ${icao} has no position history yet.`);
-                            return;
-                        }
-
-                        console.log(`[OK] Starting replay for ${icao} (${result.points} points)`);
-
-                        const firstPoint = result.track[0];
-
-                        if (!aircraftMarkers[icao]) {
-                            const marker = L.marker([firstPoint.lat, firstPoint.lon], {
-                                icon: getAircraftIcon(firstPoint.heading || 0)
-                            })
-                                .addTo(map)
-                                .bindPopup(`<b>ICAO: ${icao}</b><br>${result.callsign ? 'Callsign: ' + result.callsign : ''}`);
-                            aircraftMarkers[icao] = marker;
-                        }
-
-                        activeReplays[icao] = {
-                            track: result.track,
-                            index: 0,
-                            trail: L.polyline([], { className: 'aircraft-trail' }).addTo(map),
-                            startTime: Date.now(),
-                            callsign: result.callsign
-                        };
-
-                        if (!animationFrame) {
-                            startPlaybackLoop();
-                        }
-                    } else {
-                        console.error(`[ERROR] No track data for ${icao}`);
-                        delete activeReplays[icao];
-                        document.querySelector(`input[data-icao="${icao}"]`).checked = false;
-                    }
-                } catch (error) {
-                    console.error(`[ERROR] Failed to fetch track for ${icao}:`, error);
-                    delete activeReplays[icao];
-                    document.querySelector(`input[data-icao="${icao}"]`).checked = false;
-                }
-            } else {
-                if (activeReplays[icao]) {
-                    if (activeReplays[icao].trail) {
-                        map.removeLayer(activeReplays[icao].trail);
-                    }
-                    delete activeReplays[icao];
-                }
-
-                if (aircraftMarkers[icao] && currentMode === 'replay') {
-                    map.removeLayer(aircraftMarkers[icao]);
-                    delete aircraftMarkers[icao];
-                }
-
-                if (Object.keys(activeReplays).length === 0 && animationFrame) {
-                    cancelAnimationFrame(animationFrame);
-                    animationFrame = null;
-                }
-            }
-        }
-
-        function startPlaybackLoop() {
-            function animate() {
-                const now = Date.now();
-
-                Object.keys(activeReplays).forEach(icao => {
-                    const replay = activeReplays[icao];
-
-                    if (replay.loading) return;
-
-                    const track = replay.track;
-                    const elapsedSeconds = (now - replay.startTime) / 1000;
-                    const targetIndex = Math.floor(elapsedSeconds * playbackSpeed);
-
-                    if (targetIndex >= track.length) {
-                        replay.startTime = now;
-                        replay.trail.setLatLngs([]);
-                        replay.index = 0;
-                    } else {
-                        replay.index = targetIndex;
-                    }
-
-                    const waypoint = track[replay.index];
-
-                    if (aircraftMarkers[icao]) {
-                        aircraftMarkers[icao].setLatLng([waypoint.lat, waypoint.lon]);
-
-                        if (waypoint.heading !== null) {
-                            aircraftMarkers[icao].setIcon(getAircraftIcon(waypoint.heading));
-                        }
-                    }
-
-                    const trailPoints = replay.trail.getLatLngs();
-                    const currentPoint = [waypoint.lat, waypoint.lon];
-                    const lastPoint = trailPoints[trailPoints.length - 1];
-
-                    if (!lastPoint || lastPoint.lat !== currentPoint[0] || lastPoint.lng !== currentPoint[1]) {
-                        trailPoints.push(currentPoint);
-                        replay.trail.setLatLngs(trailPoints);
-                    }
-                });
-
-                if (Object.keys(activeReplays).length > 0) {
-                    animationFrame = requestAnimationFrame(animate);
-                } else {
-                    animationFrame = null;
-                }
-            }
-
-            animate();
-        }
-    </script>
+    </main>
+
+    <aside id="panel">
+        <header>
+            <div id="status"><span id="status-dot"></span><span id="status-text">Connecting…</span></div>
+            <button id="alerts-button" class="icon-button" aria-label="Alerts" title="Alerts">
+                <svg viewBox="0 0 24 24"><path d="M12 22a2 2 0 0 0 2-2h-4a2 2 0 0 0 2 2zm6-6v-5c0-3.1-1.6-5.6-4.5-6.3V4a1.5 1.5 0 0 0-3 0v.7C7.6 5.4 6 7.9 6 11v5l-2 2v1h16v-1z"/></svg>
+                <span id="alerts-count" hidden></span>
+            </button>
+            <button id="menu-button" class="icon-button" aria-label="Menu" title="Menu" aria-expanded="false">
+                <svg viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+            </button>
+        </header>
+        <nav id="tabs" role="tablist">
+            <button role="tab" data-view="aircraft">Aircraft</button>
+            <button role="tab" data-view="range">Range</button>
+            <button role="tab" data-view="history">History</button>
+            <button role="tab" data-view="statistics">Statistics</button>
+        </nav>
+
+        <section class="view" id="view-aircraft">
+            <div class="toolbar">
+                <input id="filter" type="search" placeholder="Filter" aria-label="Filter aircraft">
+                <select id="sort" aria-label="Sort by">
+                    <option value="distance">Nearest first</option>
+                    <option value="altitude">Highest first</option>
+                    <option value="callsign">By callsign</option>
+                </select>
+            </div>
+            <div id="aircraft-list" class="scroll"></div>
+            <p id="aircraft-empty" class="empty">Waiting for aircraft…</p>
+        </section>
+
+        <section class="view" id="view-range" hidden>
+            <div class="scroll padded">
+                <div id="range-content"></div>
+            </div>
+        </section>
+
+        <section class="view" id="view-history" hidden>
+            <div class="toolbar">
+                <input id="history-search" type="search" aria-label="Search flights"
+                       placeholder="Callsign, registration, type or airline">
+            </div>
+            <div class="scroll">
+                <div id="history-list"></div>
+                <button id="history-more" hidden>Show more</button>
+            </div>
+        </section>
+
+        <section class="view" id="view-statistics" hidden>
+            <div class="toolbar" id="periods">
+                <button data-period="day">24 hours</button>
+                <button data-period="week">7 days</button>
+                <button data-period="month">30 days</button>
+            </div>
+            <div class="scroll padded" id="statistics-content"></div>
+        </section>
+
+        <section class="view" id="view-alerts" hidden>
+            <div class="scroll padded">
+                <form id="alert-settings">
+                    <h2>Alert me about</h2>
+                    <label><input type="checkbox" name="emergency"> Emergencies</label>
+                    <label><input type="checkbox" name="favourite"> Starred aircraft</label>
+                    <label><input type="checkbox" name="military"> Military aircraft</label>
+                    <label><input type="checkbox" name="nearby"> Aircraft close to me</label>
+                    <div class="sub">
+                        within <input type="number" name="nearby_km" min="0.5" max="500" step="0.5" aria-label="Distance in km"> km,
+                        below <input type="number" name="nearby_ft" min="100" max="60000" step="100" aria-label="Altitude in feet"> ft
+                    </div>
+                    <label><input type="checkbox" id="alert-sound"> Play a sound in this browser</label>
+                </form>
+                <h2>Recent alerts</h2>
+                <div id="alerts-list"></div>
+            </div>
+        </section>
+
+        <section class="view" id="view-menu" hidden>
+            <div class="scroll padded">
+                <h2>Map</h2>
+                <label><input type="checkbox" data-setting="dark"> Dark map</label>
+                <label><input type="checkbox" data-setting="labels"> Callsigns next to aircraft</label>
+                <label><input type="checkbox" data-setting="rings"> Distance rings</label>
+                <label>Trails
+                    <select data-setting="trails">
+                        <option value="all">All aircraft</option>
+                        <option value="selected">Selected aircraft</option>
+                        <option value="none">None</option>
+                    </select>
+                </label>
+                <button id="place-button">Set antenna position…</button>
+
+                <h2>Source</h2>
+                <label><input type="radio" name="mode" value="gateway"> HackRF, live</label>
+                <label><input type="radio" name="mode" value="serial"> PortaPack, live</label>
+                <label><input type="radio" name="mode" value="replay"> Stored PortaPack log</label>
+                <button id="download-log">Fetch log from PortaPack</button>
+                <button id="clear">Clear the aircraft list</button>
+
+                <h2>Aircraft data</h2>
+                <p id="registry-status"></p>
+                <button id="registry-update">Download latest</button>
+                <p class="fine" id="registry-attribution"></p>
+            </div>
+        </section>
+    </aside>
+    <div id="tip" role="tooltip" hidden></div>
 </body>
 </html>

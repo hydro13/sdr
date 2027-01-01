@@ -13,9 +13,13 @@ from .app_models import (
     UserNote,
     ADSBAircraft,
     ADSBTrack,
+    ADSBSetup,
+    ADSBReception,
+    ADSBRange,
+    ADSBAlert,
     SpectrumPreset,
 )
-from .connection import engine, SessionLocal, get_db, get_database_info
+from .connection import engine, SessionLocal, create_session_factory, get_db, get_database_info
 from .init_db import (
     init_database,
     log_activity,
@@ -37,10 +41,15 @@ __all__ = [
     "UserNote",
     "ADSBAircraft",
     "ADSBTrack",
+    "ADSBSetup",
+    "ADSBReception",
+    "ADSBRange",
+    "ADSBAlert",
     "SpectrumPreset",
     # Connection
     "engine",
     "SessionLocal",
+    "create_session_factory",
     "get_db",
     "get_database_info",
     # Initialization
