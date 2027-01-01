@@ -129,6 +129,7 @@ def test_slow_reader_loses_the_oldest_samples():
 
 def test_silent_device_is_reported(monkeypatch):
     monkeypatch.setattr(hackrf_backend.HackRFBackend, 'STREAM_TIMEOUT', 0.05)
+    monkeypatch.setattr(hackrf_backend.HackRFBackend, 'FIRST_SAMPLES_TIMEOUT', 0.05)
 
     async def scenario():
         backend = streaming_backend()
@@ -136,4 +137,27 @@ def test_silent_device_is_reported(monkeypatch):
         with pytest.raises(hackrf_backend.HackRFError):
             await backend.read_stream(50)
         await backend.stop_stream()
+    asyncio.run(scenario())
+
+
+def test_silent_start_is_tried_again(monkeypatch):
+    """After a program was ended during reception, the HackRF may need a second start."""
+    monkeypatch.setattr(hackrf_backend.HackRFBackend, 'FIRST_SAMPLES_TIMEOUT', 0.05)
+    calls = []
+
+    class SilentAtFirst(StreamingDevice):
+        def start_rx(self, pipe_function):
+            calls.append('start')
+            if calls.count('start') == 2:
+                pipe_function(bytearray(100))
+
+        def stop_rx(self):
+            calls.append('stop')
+
+    async def scenario():
+        backend = streaming_backend()
+        backend.device = SilentAtFirst()
+        await backend.start_stream()
+        assert len(await backend.read_stream(50)) == 100
+        assert calls == ['start', 'stop', 'start']
     asyncio.run(scenario())

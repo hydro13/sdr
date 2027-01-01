@@ -4257,12 +4257,16 @@ async def start_gateway(db: Session = Depends(get_db)):
         # Start gateway as subprocess
         logger.info(f"[GATEWAY] Starting gateway service: {gateway_script}")
 
-        # Start gateway in separate console window (output visible for debugging)
+        # Output goes to a console window of its own, or into the log when this
+        # server itself has no console (see station.py)
+        console = sys.stdout is not None and sys.stdout.isatty()
         # Uses same method as working test: run from sdr-gateway/src directory
         gateway_process = subprocess.Popen(
             [sys.executable, '-u', str(gateway_script)],
             cwd=str(gateway_script.parent),  # Run from sdr-gateway/src/ directory for module imports
-            creationflags=subprocess.CREATE_NEW_CONSOLE if sys.platform == 'win32' else 0
+            stdout=None if console else sys.stdout,
+            stderr=None if console else subprocess.STDOUT,
+            creationflags=subprocess.CREATE_NEW_CONSOLE if console and sys.platform == 'win32' else 0
         )
 
         gateway_started_at = datetime.now()

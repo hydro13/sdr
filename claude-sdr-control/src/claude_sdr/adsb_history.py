@@ -244,8 +244,9 @@ class ADSBHistory:
             found.append(('favourite', 'Starred aircraft is in range'))
         if settings['military'] and self.registry.lookup(ac.icao)['military']:
             found.append(('military', 'Military aircraft is in range'))
+        # After a restart the flight has a stored position before the aircraft has a new one
         if (settings['nearby'] and self.receiver and flight.latest and not ac.on_ground
-                and ac.altitude is not None and ac.altitude <= settings['nearby_ft']):
+                and ac.latitude is not None and ac.altitude is not None and ac.altitude <= settings['nearby_ft']):
             distance, _ = distance_and_bearing(self.receiver, (ac.latitude, ac.longitude))
             if now - flight.latest[0] < 30 and distance <= settings['nearby_km']:
                 found.append(('nearby', f'{distance:.1f} km away at {ac.altitude} ft'))
