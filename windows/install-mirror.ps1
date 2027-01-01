@@ -3,11 +3,11 @@
 #
 #   -Target FOLDER  existing folder on the disk for the archive
 #   -First DAY      oldest day to copy, as YYYY-MM-DD
+#   -Parquet        also turn every day into Parquet files that can be searched (log: parquet.log)
 #   -Remove         do not do this any more; what was copied stays
 
-param([string]$Target, [string]$First, [switch]$Remove)
+param([string]$Target, [string]$First, [switch]$Parquet, [switch]$Remove)
 $ErrorActionPreference = 'Stop'
-$name = 'SDR mirror'
 $root = Split-Path $PSScriptRoot -Parent
 $python = Join-Path $root '.venv\Scripts\pythonw.exe'
 
@@ -15,22 +15,29 @@ if (-not $Remove) {
     if (-not $First -or -not $Target -or -not (Test-Path $Target)) { throw 'Give an existing folder with -Target, and a day with -First.' }
     if (-not (Test-Path $python)) { throw "Python environment not found: $python" }
 }
-if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) {
-    Stop-ScheduledTask -TaskName $name
-    Unregister-ScheduledTask -TaskName $name -Confirm:$false
+foreach ($name in 'SDR mirror', 'SDR parquet') {
+    if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) {
+        Stop-ScheduledTask -TaskName $name
+        Unregister-ScheduledTask -TaskName $name -Confirm:$false
+    }
 }
 if ($Remove) { 'Removed.'; return }
 New-Item -ItemType Directory -Force (Join-Path $root 'claude-sdr-control\logs') | Out-Null
 
-$action = New-ScheduledTaskAction -Execute $python -WorkingDirectory (Join-Path $root 'adsblol-mirror') `
-    -Argument "mirror_adsblol.py `"$Target`" $First --log ..\claude-sdr-control\logs\mirror.log"
 # Every hour it looks for new days; a second copy is never started
 $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Hours 1)
 $principal = New-ScheduledTaskPrincipal -LogonType Interactive -RunLevel Limited `
     -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name)
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
     -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan)
-Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger `
-    -Principal $principal -Settings $settings | Out-Null
-Start-ScheduledTask -TaskName $name
+$logs = '..\claude-sdr-control\logs'
+$tasks = [ordered]@{ 'SDR mirror' = "mirror_adsblol.py `"$Target`" $First --log $logs\mirror.log" }
+if ($Parquet) { $tasks['SDR parquet'] = "convert_parquet.py `"$Target`" --log $logs\parquet.log" }
+foreach ($name in $tasks.Keys) {
+    $action = New-ScheduledTaskAction -Execute $python -Argument $tasks[$name] `
+        -WorkingDirectory (Join-Path $root 'adsblol-mirror')
+    Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger `
+        -Principal $principal -Settings $settings | Out-Null
+    Start-ScheduledTask -TaskName $name
+}
 'Installed. It runs now, and looks for new days every hour while you are signed in.'
