@@ -1,6 +1,6 @@
 # adsblol-mirror
 
-Keeps an own copy of the [adsb.lol](https://www.adsb.lol) archive: the positions of all aircraft in the world that its receivers heard, one folder per day, in the original files. Stands alone and needs only Python 3.9 or newer.
+Keeps an own copy of the [adsb.lol](https://www.adsb.lol) archive: the positions of all aircraft in the world that its receivers heard, one folder per day, in the original files. Stands alone and needs only Python 3.9 or newer (`convert_parquet.py` needs more, see below).
 
 ```
 python mirror_adsblol.py E:/adsblol 2026-01-01
@@ -17,6 +17,30 @@ To have Windows do this all the time, and get every new day within hours after i
 Result: `E:/adsblol/2026/2026-12-30/v2026.12.30-planes-readsb-prod-0.tar.aa`, `.ab`, and so on. The pieces of a day are one tar archive; `README.txt` on the disk says how to unpack it.
 
 `claude-sdr-control/import_adsblol.py --copy E:/adsblol` uses the copy for the airport routes.
+
+## Search it
+
+The original files hold one aircraft after the other, so every question means reading a whole day. `convert_parquet.py` turns the days into [Parquet](https://parquet.apache.org) files next to them, which answer most questions within a second:
+
+```
+pip install -r requirements.txt
+python convert_parquet.py E:/adsblol
+```
+
+- `parquet/positions/2026-12-30.parquet`: every position (about 95 million per day), sorted by aircraft and time.
+- `parquet/aircraft/2026-12-30.parquet`: registration, type and owner of the aircraft seen that day.
+
+About 0.8 GB and 7 minutes per day with 4 processes. Days that are done are skipped. `install-mirror.ps1 -Parquet` does this for every new day too. The columns are described at the top of `convert_parquet.py`.
+
+Nothing has to run to use them. With [DuckDB](https://duckdb.org), from any language:
+
+```sql
+SELECT time, lat, lon, altitude, callsign
+FROM 'E:/adsblol/parquet/positions/2026-12-*.parquet'
+WHERE icao = '440409' ORDER BY time;
+```
+
+Searching by `icao` is fast because of the order; by callsign or area, a whole day is read, which takes some seconds. Altitudes are for standard pressure. Flights that pass midnight (UTC) continue in the file of the next day, and there are gaps where no receiver is, such as over oceans.
 
 ## License of the data
 
