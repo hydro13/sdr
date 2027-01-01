@@ -55,6 +55,13 @@ def test_ground_ends_a_flight():
     assert rows[0]['max_altitude'] == 30000 and rows[0]['callsign'] == 'BCS1' and rows[0]['positions'] == 41
 
 
+def test_ground_message_high_in_the_air():
+    flight = line('3c0001', 1, 1, LEJ, BRU, (800, 38000, 400))
+    flight.insert(20, point('3c0001', 1.49, 51.2, 8.3, 0, ground=True))
+    row, = find.find_pieces(table(flight)).to_pylist()
+    assert (near(row, 'start'), near(row, 'end')) == ('EDDP', 'EBBR') and not row['start_ground']
+
+
 def test_gaps():
     ocean = line('a00001', 1, 1, (50, -10), (50, -20), (35000, 35000, 35000)) \
         + line('a00001', 6, 1, (45, -58), (42, -70), (35000, 35000, 35000))
@@ -69,6 +76,12 @@ def test_gaps():
 def test_airport_is_not_made_up():
     assert AIRPORTS.near(51.43, 12.25, 1000, False)[0] == 'EDDP'       # not the small field close by
     assert AIRPORTS.near(51.449, 12.299, None, True)[0] == 'XS01'
+    assert AIRPORTS.near(51.449, 12.299, 2000, False, 9000)[0] == 'XS01'
+    assert AIRPORTS.near(51.449, 12.299, 2000, False, 35000)[0] == 'EDDP'
+    only_small = find.Airports('ident,type,latitude_deg,longitude_deg,elevation_ft,icao_code,gps_code\n'
+                               'XS01,small_airport,51.45,12.30,400,,XS01\n')
+    assert only_small.near(51.449, 12.299, 2000, False, 35000)[0] is None
+    assert only_small.near(51.449, 12.299, None, True, 35000)[0] == 'XS01'
     assert AIRPORTS.near(51.43, 12.25, 9000, False)[0] is None
     assert AIRPORTS.near(51.43, 12.25, None, False)[0] is None
     assert AIRPORTS.near(0, 179.99, 100, False)[0] is None
