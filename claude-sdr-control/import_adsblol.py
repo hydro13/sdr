@@ -8,7 +8,8 @@ Fill the routes around Brussels Airport with days from the adsb.lol archive.
 A day is read from https://github.com/adsblol/globe_history_2026 (one repository
 per year), about 2.7 GB, and appears there the next morning. Nothing of it is
 kept except the flights to and from the airport and the air pressure. With
---copy FOLDER days are read from an own copy, made with adsblol-mirror. The data
+--copy FOLDER nothing is downloaded: days are read from an own copy, made with
+adsblol-mirror. The data
 is from adsb.lol under the Open Database License (ODbL) 1.0.
 """
 
@@ -202,7 +203,9 @@ def store(session_factory, day: date, rows: List[ADSBNetworkTrack], pressure: Pr
 
 
 def import_day(session_factory, day: date, copy: Optional[Path] = None):
-    file = (copy and find_copy(copy, day)) or RemoteFile(find_release(day))
+    file = find_copy(copy, day) if copy else RemoteFile(find_release(day))
+    if file is None:
+        raise LookupError('not in the own copy')
     began = shown = time.monotonic()
 
     def progress():
@@ -238,17 +241,22 @@ def main():
     parser.add_argument('first', type=date.fromisoformat, nargs='?', help='day as YYYY-MM-DD')
     parser.add_argument('last', type=date.fromisoformat, nargs='?', help='last day, when more than one')
     parser.add_argument('--missing', type=int, metavar='DAYS', help='the last days, as far as not imported yet')
-    parser.add_argument('--copy', type=Path, metavar='FOLDER', help='own copy to use for the days that are in it')
+    parser.add_argument('--copy', type=Path, metavar='FOLDER', help='read the days from an own copy, download nothing')
     parser.add_argument('--log', help='write to the end of this file instead of the screen')
     options = parser.parse_args()
     if (options.first is None) == (options.missing is None):
         parser.error('give a day, or --missing')
     if options.log:
         sys.stdout = sys.stderr = open(options.log, 'a', encoding='utf-8')
+    if options.copy and not options.copy.is_dir():
+        sys.exit(f'{options.copy} does not exist. Is the disk connected?')
     session_factory = create_session_factory()
     Base.metadata.create_all(session_factory.kw['bind'])
     if options.missing is not None:
         days = missing_days(session_factory, options.missing, datetime.now(timezone.utc).date())
+        if options.copy:
+            # Days that are still being copied come next time; the newest are the most wanted
+            days = [day for day in reversed(days) if find_copy(options.copy, day)]
     else:
         last = options.last or options.first
         days = [options.first + timedelta(days=i) for i in range((last - options.first).days + 1)]

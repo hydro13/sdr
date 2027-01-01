@@ -4,7 +4,7 @@ import hashlib
 import io
 import json
 import urllib.error
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 
@@ -79,3 +79,26 @@ def test_full_disk_and_missing_day(tmp_path, monkeypatch):
     monkeypatch.setattr(mirror, 'KEEP_FREE', 10 ** 18)
     with pytest.raises(mirror.DiskFull):
         mirror.mirror_day(tmp_path, DAY, opener=Server())
+
+
+def test_new_days_go_first(tmp_path):
+    yesterday = date.today() - timedelta(days=1)
+    first = yesterday - timedelta(days=3)
+
+    def complete(day):
+        folder = tmp_path / str(day.year) / day.isoformat()
+        folder.mkdir(parents=True)
+        (folder / mirror.SUMS).write_text('')
+
+    def following(failed=None, last=date.max):
+        return mirror.next_day(tmp_path, first, last, failed or {})
+
+    assert following() == yesterday and following(last=first) == first
+    complete(yesterday)
+    before = yesterday - timedelta(days=1)
+    assert following() == before
+    assert following({before: mirror.time.time()}) == before - timedelta(days=1)
+    assert following({before: mirror.time.time() - mirror.TRY_AGAIN}) == before
+    for day in (before, before - timedelta(days=1), first):
+        complete(day)
+    assert following() is None

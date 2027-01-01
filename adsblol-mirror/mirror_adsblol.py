@@ -2,9 +2,9 @@
 Keep an own copy of the adsb.lol archive: all aircraft positions in the world,
 one folder per day, in the original files.
 
-    python mirror_adsblol.py E:/adsblol 2026-01-01 2026-12-31
+    python mirror_adsblol.py E:/adsblol 2026-01-01
 
-Newest day first, one file at a time. Every file is checked against the SHA-256
+Newest day first, also when new days appear meanwhile, one file at a time. Every file is checked against the SHA-256
 that GitHub gives. Run it again after an interruption and it goes on where it
 was; days that are complete are skipped. Needs only Python, about 3.5 GB per day.
 
@@ -14,6 +14,7 @@ The data is from adsb.lol under the Open Database License (ODbL) 1.0.
 import argparse
 import hashlib
 import json
+import math
 import shutil
 import sys
 import time
@@ -21,7 +22,7 @@ import urllib.error
 import urllib.request
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import Callable, Dict, List, Optional
 
 RELEASES = 'https://api.github.com/repos/adsblol/globe_history_{year}/releases/tags/v{day}-planes-readsb-{server}-0'
 SERVERS = ('prod', 'staging')     # the second is the spare for when the first was down
@@ -30,6 +31,7 @@ BLOCK = 1 << 20
 KEEP_FREE = 20 * 10 ** 9          # bytes left free on the disk
 SUMS = 'SHA256SUMS'               # written last, so its presence means the day is complete
 ATTEMPTS = 8
+TRY_AGAIN = 3 * 3600             # s before a day that failed is tried again
 
 ABOUT = """Archive of adsb.lol: positions of all aircraft its receivers heard, one folder per day.
 
@@ -155,6 +157,17 @@ def mirror_day(target: Path, day: date, max_speed: float = 0, opener: Callable =
     return True
 
 
+def next_day(target: Path, first: date, last: date, failed: Dict[date, float]) -> Optional[date]:
+    """The newest day that is not complete and did not just fail. Yesterday is the newest there can be."""
+    day = min(last, date.today() - timedelta(days=1))
+    while day >= first:
+        if (time.time() - failed.get(day, -math.inf) >= TRY_AGAIN
+                and not (target / str(day.year) / day.isoformat() / SUMS).exists()):
+            return day
+        day -= timedelta(days=1)
+    return None
+
+
 def check_day(folder: Path) -> bool:
     """Read a complete day back from the disk. Damaged files are removed, so the next run gets them again."""
     intact = True
@@ -201,9 +214,8 @@ def main():
     if not about.exists():
         about.write_text(ABOUT, encoding='utf-8')
 
-    day = min(options.last or date.max, date.today() - timedelta(days=1))
-    failed = []
-    while day >= options.first:
+    failed: Dict[date, float] = {}
+    while day := next_day(options.target, options.first, options.last or date.max, failed):
         try:
             mirror_day(options.target, day, options.max_mbit * 1e6 / 8)
         except DiskFull as e:
@@ -212,9 +224,8 @@ def main():
             log(f'{day}: {e}')
             if not options.target.is_dir():
                 sys.exit('The disk is gone')
-            failed.append(day)
-        day -= timedelta(days=1)
-    log(f'Done. Missing: {", ".join(map(str, failed)) or "nothing"}')
+            failed[day] = time.time()
+    log(f'Done. Missing: {", ".join(map(str, sorted(failed))) or "nothing"}')
     sys.exit(bool(failed))
 
 
