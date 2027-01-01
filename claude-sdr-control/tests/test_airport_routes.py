@@ -8,13 +8,17 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from src.claude_sdr.adsb_history import to_datetime
+from src.claude_sdr.airport import BRUSSELS, KM_PER_DEGREE
 from src.claude_sdr.airport_routes import (
-    AIRPORT, EAST, KM_PER_DEGREE, RUNWAYS, AirportRoutes, NetworkRecorder, classify, create_routes_router,
+    AirportRoutes, NetworkRecorder, classify, create_routes_router,
     find_holds, merge, simplify)
 from src.claude_sdr.database import (
     ADSBNetworkTrack, ADSBPressure, ADSBTrack, Base, create_session_factory)
 
 START = 1_800_000_000.0
+AIRPORT = (BRUSSELS.lat, BRUSSELS.lon)
+EAST = KM_PER_DEGREE * math.cos(math.radians(BRUSSELS.lat))
+RUNWAYS = BRUSSELS.runways
 
 
 def point(time, x, y, altitude, heading, speed=180):

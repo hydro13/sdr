@@ -41,3 +41,5 @@ jinja2>=3.1.0
 # Optional: For HTTP client functionality
 requests>=2.31.0
 httpx>=0.25.0
+# Optional: For routes around other airports from the worldwide archive
+duckdb>=1.0.0

@@ -49,6 +49,10 @@ h2:first-child { margin-top: 0; }
 .line input[type=range] { width: 130px; }
 #dates { padding: 5px 0; }
 #dates input { flex: 1; min-width: 0; padding: 4px; font-size: 13px; }
+#airport-search { width: 100%; background: var(--raised); border: 1px solid var(--line); border-radius: 6px; padding: 6px 9px; }
+#airport-results a { display: block; padding: 6px 9px; border-radius: 6px; text-decoration: none; }
+#airport-results a:hover, #airport-results a:focus { background: var(--raised); }
+#airport-results small { display: block; color: var(--muted); }
 #summary { margin-top: 6px; color: var(--muted); line-height: 1.4; }
 #runways { display: flex; flex-wrap: wrap; gap: 6px; }
 #runways button { display: flex; align-items: center; gap: 6px; padding: 3px 8px; }

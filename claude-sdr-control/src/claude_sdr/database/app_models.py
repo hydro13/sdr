@@ -332,6 +332,16 @@ class ADSBNetworkTrack(Base):
     )
 
 
+class ADSBAirportDay(Base):
+    """Flights to and from an airport on one day, worked out from the worldwide archive."""
+    __tablename__ = "adsb_airport_days"
+
+    airport: Mapped[str] = mapped_column(String(10), primary_key=True)  # ICAO code
+    day: Mapped[str] = mapped_column(String(10), primary_key=True)  # UTC, as 2026-12-30
+    flights: Mapped[int] = mapped_column(Integer, nullable=False)
+    content: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)  # JSON, compressed with zlib
+
+
 class ADSBPressure(Base):
     """
     Air pressure at sea level (QNH) near Brussels Airport, per ten minutes.

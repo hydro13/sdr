@@ -139,6 +139,8 @@ It uses what your receiver recorded, and fills the gaps with what others receive
 - `SDR_RECORD_NETWORK=1` in `.env` keeps the flights that [adsb.fi](https://adsb.fi) shows from now on, for personal, non-commercial use.
 - `python import_adsblol.py 2026-12-24 2026-12-30` in `claude-sdr-control` adds past days from the [adsb.lol archive](https://github.com/adsblol/globe_history_2026) ([ODbL](https://opendatacommons.org/licenses/odbl/1-0/)). It reads about 2.7 GB per day and only keeps the flights near the airport. A day appears there the next morning. To have Windows do this every day: `powershell -ExecutionPolicy Bypass -File windows\install-archive.ps1` (with `-Remove` to stop). To keep the whole archive on an own disk, see [adsblol-mirror](adsblol-mirror/README.md).
 
+**Every other airport in the world** can be chosen too, when you keep a searchable copy of the archive with [adsblol-mirror](adsblol-mirror/README.md): set `SDR_ARCHIVE` in `.env` to its folder and install `duckdb`. A day takes some 5 to 20 seconds the first time somebody looks at it, and is then kept in the database. Airports and runways come from [OurAirports](https://ourairports.com/data/) (public domain), downloaded once into `claude-sdr-control/data/airports/`.
+
 Aircraft send their altitude for a standard air pressure. The pressure that low aircraft have set is stored too, and used to correct the heights.
 
 Flights, range and statistics received from the HackRF are kept in `claude-sdr-control/data/sdr.db`, flights for one year.
@@ -287,7 +289,9 @@ sdr/
     │   ├── adsb_api.py                # HTTP API of the aircraft page
     │   ├── aircraft_registry.py       # Type, registration and airline per aircraft
     │   ├── network_aircraft.py        # Aircraft received by others, from adsb.fi
+    │   ├── airport.py                 # Airports and runways
     │   ├── airport_routes.py          # Runways, holding patterns and routes near Brussels Airport
+    │   ├── airport_archive.py         # The same for every airport, from the worldwide archive
     │   ├── beast_output.py            # Received messages for other programs (port 30005)
     │   ├── decoders/                  # IQ signal decoders (7 decoders)
     │   │   ├── base.py                # Base decoder (Gateway WebSocket client)

@@ -17,7 +17,6 @@ import argparse
 import gzip
 import io
 import json
-import math
 import re
 import sys
 import tarfile
@@ -29,7 +28,8 @@ from pathlib import Path
 from typing import Iterator, List, Optional, Tuple
 
 from src.claude_sdr.adsb_history import FLIGHT_GAP
-from src.claude_sdr.airport_routes import Pressure, RADIUS_KM, network_row, relevant, to_km
+from src.claude_sdr.airport import BRUSSELS
+from src.claude_sdr.airport_routes import Pressure, RADIUS_KM, network_row, relevant
 from src.claude_sdr.database import ADSBNetworkTrack, Base, create_session_factory
 
 SOURCE = 'adsb.lol'
@@ -156,7 +156,7 @@ def flights(trace: dict, pressure: Pressure) -> Iterator[Tuple[Optional[str], Li
     for entry in trace['trace']:
         seconds, lat, lon, altitude, speed, heading = entry[:6]
         moment = trace['timestamp'] + seconds
-        distance = math.hypot(*to_km(lat, lon))
+        distance = BRUSSELS.distance(lat, lon)
         if points and (altitude == 'ground' or moment - points[-1][0] > FLIGHT_GAP):
             yield callsign, points
             callsign, points = None, []
