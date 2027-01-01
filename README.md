@@ -45,6 +45,7 @@ Claude SDR Control is an advanced software-defined radio system that combines Po
 - **AI-Powered Control** -- Claude Code integration for intelligent SDR automation
 - **Flight Track Replay** -- Animated playback with speed control (1x/5x/10x)
 - **Airport Routes in 3D** -- Arrivals, departures and holding patterns around Brussels Airport as lines of light that grow brighter with use, per day or period, seen from any side
+- **Night Photos and Time-lapses** -- The same flights as a long exposure at night, with the real stars, moon, land and weather of that moment, saved as a picture up to 8K or a video up to 4K
 - **WebSocket Broadcasting** -- Data updates every 2 seconds; live aircraft up to 10 times per second
 - **Web Audio Streaming** -- 48 kHz PCM audio over WebSocket for browser playback
 - **Per-App Dashboards** -- Dedicated web UIs for each radio application
@@ -140,6 +141,10 @@ It uses what your receiver recorded, and fills the gaps with what others receive
 - `python import_adsblol.py 2026-12-24 2026-12-30` in `claude-sdr-control` adds past days from the [adsb.lol archive](https://github.com/adsblol/globe_history_2026) ([ODbL](https://opendatacommons.org/licenses/odbl/1-0/)). It reads about 2.7 GB per day and only keeps the flights near the airport. A day appears there the next morning. To have Windows do this every day: `powershell -ExecutionPolicy Bypass -File windows\install-archive.ps1` (with `-Remove` to stop). To keep the whole archive on an own disk, see [adsblol-mirror](adsblol-mirror/README.md).
 
 **Every other airport in the world** can be chosen too, when you keep a searchable copy of the archive with [adsblol-mirror](adsblol-mirror/README.md): set `SDR_ARCHIVE` in `.env` to its folder and install `duckdb`. A day takes some 5 to 20 seconds the first time somebody looks at it, and is then kept in the database. Airports and runways come from [OurAirports](https://ourairports.com/data/) (public domain), downloaded once into `claude-sdr-control/data/airports/`.
+
+**Night photo** shows the flights as a camera on a tripod would, with the shutter open for a minute up to twelve hours. Choose where you stand, the lens and the exposure, and switch each part on or off: stars and planets, their trails, the moon, the landscape, the lights of towns, and the clouds and haze of that night. Save a picture up to 8K, or a time-lapse up to 4K in which the trails stay or fade, also with a moving camera. Videos need [FFmpeg](https://ffmpeg.org) on the computer with the server, and are also kept in `claude-sdr-control/data/videos/`.
+
+Flights, sky, land, roads and weather are real; the lamps of aircraft and roads and the shapes of clouds are simulated. The browser gets the land from [Terrain Tiles](https://github.com/tilezen/joerd/blob/master/docs/attribution.md), [EOxCloudless 2016](https://cloudless.eox.at) (CC BY 4.0), [OpenFreeMap](https://openfreemap.org) and NASA; the server gets weather reports from the [Iowa Environmental Mesonet](https://mesonet.agron.iastate.edu), or else from [Open-Meteo](https://open-meteo.com) (CC BY 4.0). Keep the sources with pictures that you share: a small line in the corner does that.
 
 Aircraft send their altitude for a standard air pressure. The pressure that low aircraft have set is stored too, and used to correct the heights.
 
@@ -292,6 +297,7 @@ sdr/
     │   ├── airport.py                 # Airports and runways
     │   ├── airport_routes.py          # Runways, holding patterns and routes near Brussels Airport
     │   ├── airport_archive.py         # The same for every airport, from the worldwide archive
+    │   ├── night_photo.py             # Weather and videos for the night photos
     │   ├── beast_output.py            # Received messages for other programs (port 30005)
     │   ├── decoders/                  # IQ signal decoders (7 decoders)
     │   │   ├── base.py                # Base decoder (Gateway WebSocket client)
@@ -317,6 +323,8 @@ sdr/
     │   ├── fm-radio.html              # FM Radio player
     │   ├── adsb-dashboard.html/.css/.js  # ADS-B aircraft tracking
     │   ├── airport-routes.html/.css/.js  # Routes around Brussels Airport in 3D
+    │   ├── airport-night.js           # Night photos and time-lapses of the routes
+    │   ├── night-sky.js, night-land.js   # Stars, planets and moon; land and lamps
     │   ├── rds-dashboard.html         # RDS decoder display
     │   ├── recon-dashboard.html       # Recon scanner
     │   ├── weatherstation-dashboard.html

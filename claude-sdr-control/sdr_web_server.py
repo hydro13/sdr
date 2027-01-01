@@ -50,6 +50,7 @@ from src.claude_sdr.adsb_history import ADSBHistory, emergency_text
 from src.claude_sdr.airport import AirportList
 from src.claude_sdr.airport_archive import AirportArchive
 from src.claude_sdr.airport_routes import NetworkRecorder, create_routes_router
+from src.claude_sdr.night_photo import Weather, create_night_router
 from src.claude_sdr.beast_output import BeastOutput
 from src.claude_sdr.network_aircraft import NetworkAircraft, create_network_router
 from src.claude_sdr.aircraft_registry import AircraftRegistry
@@ -1136,6 +1137,8 @@ async def startup_event():
     archive = os.getenv('SDR_ARCHIVE')
     app.include_router(create_routes_router(adsb_history.session_factory, airports, AirportArchive(
         adsb_history.session_factory, airports, Path(archive) if archive else None)))
+    data = Path(__file__).parent / 'data'
+    app.include_router(create_night_router(airports, Weather(data / 'weather'), data / 'videos'))
     if os.getenv('SDR_RECORD_NETWORK') == '1':
         network_recorder = NetworkRecorder(network, adsb_history.session_factory)
         network_recorder.task = asyncio.create_task(network_recorder.run())
