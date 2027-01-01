@@ -17,6 +17,10 @@
         <div id="legend" aria-label="Icon color shows altitude">
             <span>Altitude</span>
             <div><div id="legend-bar"></div><div id="legend-ticks"></div></div>
+            <div id="legend-network" hidden>
+                <div><svg viewBox="0 0 24 24"></svg> Received by you</div>
+                <div><svg viewBox="0 0 24 24"></svg> From adsb.fi</div>
+            </div>
         </div>
         <section id="card" hidden aria-label="Selected aircraft"></section>
         <div id="toasts" role="status"></div>
@@ -130,6 +134,8 @@
                         <option value="none">None</option>
                     </select>
                 </label>
+                <label><input type="checkbox" data-setting="network"> Aircraft from adsb.fi</label>
+                <p class="fine" id="network-status"></p>
                 <button id="place-button">Set antenna position…</button>
 
                 <h2>Source</h2>
