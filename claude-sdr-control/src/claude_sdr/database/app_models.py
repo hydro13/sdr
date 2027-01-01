@@ -310,6 +310,41 @@ class ADSBTrack(Base):
         return f"<ADSBTrack(icao={self.icao}, start={self.start_time}, waypoints={self.waypoint_count})>"
 
 
+class ADSBNetworkTrack(Base):
+    """
+    Flights around Brussels Airport as received by other people.
+
+    Kept apart from adsb_tracks, which only holds what this receiver heard.
+    """
+    __tablename__ = "adsb_network_tracks"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    source: Mapped[str] = mapped_column(String(20), nullable=False)  # adsb.fi or adsb.lol
+    icao: Mapped[str] = mapped_column(String(7), nullable=False)
+    callsign: Mapped[Optional[str]] = mapped_column(String(8), nullable=True)
+    start_time: Mapped[float] = mapped_column(Float, nullable=False)  # unix time
+    end_time: Mapped[float] = mapped_column(Float, nullable=False)
+    waypoint_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    waypoints: Mapped[str] = mapped_column(Text, nullable=False)  # as in adsb_tracks
+
+    __table_args__ = (
+        Index('idx_network_tracks_time', 'start_time', 'end_time'),
+    )
+
+
+class ADSBPressure(Base):
+    """
+    Air pressure at sea level (QNH) near Brussels Airport, per ten minutes.
+
+    Aircraft send their altitude for a standard pressure of 1013.25 hPa. This
+    is what turns it into a height that can be compared between days.
+    """
+    __tablename__ = "adsb_pressure"
+
+    time: Mapped[int] = mapped_column(Integer, primary_key=True)  # unix time, start of the ten minutes
+    qnh: Mapped[float] = mapped_column(Float, nullable=False)     # hPa
+
+
 class ADSBSetup(Base):
     """
     A period with one antenna setup, e.g. "window open".

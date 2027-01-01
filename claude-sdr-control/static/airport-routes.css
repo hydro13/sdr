@@ -1,0 +1,82 @@
+:root {
+    color-scheme: dark;
+    --panel: #191b1ff2;
+    --raised: #24272c;
+    --line: #33373d;
+    --text: #efefef;
+    --muted: #a3a8af;
+    --accent: #338ced;
+    font-family: system-ui, 'Segoe UI', sans-serif;
+    font-size: 14px;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { height: 100dvh; overflow: hidden; background: #0d0f12; color: var(--text); }
+button, input, select { font: inherit; color: inherit; }
+button, select, input[type=date] { background: var(--raised); border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px; }
+button { cursor: pointer; }
+button:hover { border-color: var(--muted); }
+button[aria-pressed=true] { background: #22344a; border-color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+input[type=checkbox], input[type=range] { accent-color: var(--accent); }
+a { color: inherit; }
+
+#view { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+#view:active { cursor: grabbing; }
+#labels { position: fixed; inset: 0; overflow: hidden; pointer-events: none; }
+#labels span {
+    position: absolute; left: 0; top: 0; padding: 0 4px; border-radius: 4px; background: #0d0f12b0;
+    font-size: 11.5px; line-height: 16px; white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+#labels .runway { font-weight: 600; }
+#labels .height { color: var(--muted); }
+
+#panel, #cameras, #player, #tip { position: fixed; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+#panel { top: 12px; left: 12px; width: 290px; max-height: calc(100dvh - 90px); display: flex; flex-direction: column; }
+#panel header { display: flex; align-items: center; gap: 8px; padding: 10px 12px; }
+h1 { flex: 1; font-size: 15px; }
+h2 { font-size: 13px; margin: 10px 0 4px; }
+h2:first-child { margin-top: 0; }
+#panel header a { font-size: 13px; color: var(--muted); }
+#collapse { padding: 0 8px; }
+#settings { overflow-y: auto; scrollbar-width: thin; padding: 0 12px 12px; }
+#settings section { padding: 10px 0; border-top: 1px solid var(--line); }
+#settings label { display: flex; align-items: center; gap: 8px; padding: 3px 0; }
+#settings label > span { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
+.line { display: flex; align-items: center; gap: 8px; }
+.line select, .line input[type=range] { margin-left: auto; }
+.line input[type=range] { width: 130px; }
+#dates { padding: 5px 0; }
+#dates input { flex: 1; min-width: 0; padding: 4px; font-size: 13px; }
+#summary { margin-top: 6px; color: var(--muted); line-height: 1.4; }
+#runways { display: flex; flex-wrap: wrap; gap: 6px; }
+#runways button { display: flex; align-items: center; gap: 6px; padding: 3px 8px; }
+#runways button[aria-pressed=false] { opacity: .45; }
+#runways small { color: var(--muted); }
+i.swatch { width: 12px; height: 4px; border-radius: 2px; flex: none; }
+#legend { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 2px 0 4px; font-size: 12px; color: var(--muted); }
+#legend > span { display: flex; align-items: center; gap: 6px; }
+#legend .bar { width: 100%; height: 6px; border-radius: 3px; }
+#legend .ticks { width: 100%; display: flex; justify-content: space-between; }
+details { border-top: 1px solid var(--line); padding-top: 10px; color: var(--muted); font-size: 12.5px; }
+summary { cursor: pointer; }
+details p { margin-top: 7px; line-height: 1.45; }
+
+#cameras { top: 12px; right: 12px; padding: 6px; display: flex; gap: 6px; }
+#player {
+    bottom: 26px; left: 50%; translate: -50%; width: min(640px, calc(100vw - 24px));
+    display: flex; align-items: center; gap: 10px; padding: 8px 10px;
+}
+#position { flex: 1; min-width: 0; }
+#time { font-variant-numeric: tabular-nums; white-space: nowrap; min-width: 92px; }
+#speed, #play { min-width: 42px; }
+#note { position: fixed; right: 12px; top: 62px; color: var(--muted); font-size: 12.5px; text-shadow: 0 0 4px #000; }
+#tip { z-index: 5; padding: 6px 10px; pointer-events: none; font-size: 12.5px; line-height: 1.45; }
+#tip strong { display: block; font-size: 13.5px; }
+#credit { position: fixed; right: 6px; bottom: 4px; font-size: 11px; color: var(--muted); }
+
+@media (max-width: 760px) {
+    #panel { top: 8px; left: 8px; right: 8px; width: auto; max-height: 55dvh; }
+    #cameras { top: auto; bottom: 82px; right: 8px; }
+    #note { top: auto; bottom: 132px; }
+}

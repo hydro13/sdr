@@ -69,11 +69,11 @@ p { line-height: 1.45; }
 }
 
 #tabs { display: flex; padding: 0 8px; border-bottom: 1px solid var(--line); }
-#tabs button {
-    flex: 1; padding: 9px 4px; background: none; border: 0; border-bottom: 2px solid transparent;
+#tabs button, #tabs a {
+    flex: 1; padding: 9px 4px; text-align: center; text-decoration: none; background: none; border: 0; border-bottom: 2px solid transparent;
     border-radius: 0; color: var(--muted);
 }
-#tabs button:hover { color: var(--text); }
+#tabs button:hover, #tabs a:hover { color: var(--text); }
 #tabs button[aria-selected=true] { color: var(--text); border-color: var(--accent); }
 
 .view { flex: 1; display: flex; flex-direction: column; min-height: 0; }

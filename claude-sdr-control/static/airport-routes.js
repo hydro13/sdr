@@ -1,0 +1,800 @@
+// Flown routes around Brussels Airport in 3D. The server works out kind, runway
+// and holding patterns; the browser draws every flight as a thin line of light,
+// so routes that are used more become brighter.
+//
+// Scene: kilometres from the airport, x east, y up (stretched), z south.
+
+import * as THREE from 'three';
+import { OrbitControls } from 'three/orbit';
+
+const $ = id => document.getElementById(id);
+const number = value => Math.round(value).toLocaleString('en');
+const setText = (element, text) => { if (element.textContent !== text) element.textContent = text; };
+
+function h(tag, properties = {}, ...children) {
+    const element = document.createElement(tag);
+    Object.entries(properties).forEach(([name, value]) => {
+        if (name.includes('-')) element.setAttribute(name, value);
+        else if (name === 'style') Object.assign(element.style, value);
+        else element[name] = value;
+    });
+    element.append(...children);
+    return element;
+}
+
+const KM_PER_DEGREE = 111.195;
+const FOOT = 0.0003048;                 // km
+const AIRPORT_HEIGHT = 184;             // ft above sea level
+const PRESSURE_VALID = 3 * 3600;        // s a pressure is used before and after it was measured
+const RADIUS = 100;                     // km, as on the server
+const UNKNOWN = 'Not seen';
+const RUNWAYS = ['25R', '25L', '19', '01', '07L', '07R', UNKNOWN];
+const COLORS = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#9887ef', '#a3a8af'];
+const SOURCE_COLORS = ['#338ced', '#e76624'];
+const SOURCE_NAMES = ['My antenna', 'Other receivers'];
+const KINDS = ['arrival', 'departure'];
+
+const DEFAULTS = {
+    period: 'today', arrivals: true, departures: true, holds: true, hidden: [], color: 'runway',
+    brightness: 0, ceiling: 25000, stretch: 4, shadow: true, own: false
+};
+const settings = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('airport-routes') || '{}') };
+const save = () => localStorage.setItem('airport-routes', JSON.stringify(settings));
+
+// --- Scene -----------------------------------------------------------------
+
+const renderer = new THREE.WebGLRenderer({ canvas: $('view'), antialias: true });
+renderer.setClearColor('#0d0f12');
+renderer.autoClear = false;
+const camera = new THREE.PerspectiveCamera(25, 1, 0.1, 3000);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.maxPolarAngle = Math.PI / 2;       // never below the ground, but exactly level is fine
+controls.minDistance = 4;
+controls.maxDistance = 600;
+controls.enableDamping = true;
+controls.dampingFactor = 0.12;
+
+const ground = new THREE.Scene();
+const tracks = new THREE.Scene();
+const glow = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
+const screen = new THREE.Scene();
+const screenCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+// Light of all lines is added up first, and then made visible. Adding up on the
+// screen itself would turn every busy route white and hide its color.
+screen.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
+    uniforms: { light: { value: glow.texture } },
+    vertexShader: 'varying vec2 at; void main() { at = uv; gl_Position = vec4(position.xy, 0., 1.); }',
+    fragmentShader: `
+        uniform sampler2D light; varying vec2 at;
+        void main() {
+            vec3 sum = texture2D(light, at).rgb;
+            float most = max(sum.r, max(sum.g, sum.b));
+            if (most <= 0.) discard;
+            float alpha = 1. - exp(-most);
+            vec3 color = mix(sum / most, vec3(1.), .65 * smoothstep(3., 25., most));
+            gl_FragColor = vec4(color * alpha, alpha);
+        }`,
+    transparent: true, depthTest: false, depthWrite: false,
+    blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor
+})));
+
+const uniforms = {
+    size: { value: new THREE.Vector2() }, stretch: { value: 1 }, now: { value: 0 }, trail: { value: 0 },
+    ceiling: { value: 0 }, strength: { value: 1 }, chosen: { value: -1 }, colorBy: { value: 0 },
+    kinds: { value: [1, 1, 1] }, runways: { value: RUNWAYS.map(() => 1) },
+    colors: { value: COLORS.map(color => new THREE.Color().setStyle(color, THREE.LinearSRGBColorSpace)) },
+    sources: { value: SOURCE_COLORS.map(color => new THREE.Color().setStyle(color, THREE.LinearSRGBColorSpace)) }
+};
+
+function lineMaterial(shadow) {
+    return new THREE.ShaderMaterial({
+        uniforms: { ...uniforms, shadow: { value: shadow ? 1 : 0 } },
+        vertexShader: `
+            uniform vec2 size; uniform float stretch, now, trail, ceiling, strength, chosen, shadow;
+            uniform int colorBy; uniform float kinds[3], runways[${RUNWAYS.length}];
+            uniform vec3 colors[${COLORS.length}], sources[2];
+            attribute vec3 from, to; attribute vec2 times; attribute vec4 kind; attribute float flight;
+            varying vec3 light; varying float side, wide;
+
+            vec3 byHeight(float km) {
+                float feet = clamp(km / ${FOOT}, 0., 25000.);
+                float hue = (feet < 10000. ? 25. + feet / 10000. * 115. : 140. + (feet - 10000.) / 15000. * 160.) / 60.;
+                return clamp(abs(mod(hue + vec3(0., 4., 2.), 6.) - 3.) - 1., 0., 1.) * .8 + .2;
+            }
+            void main() {
+                int runway = int(kind.x + .5), type = int(kind.y + .5);
+                bool hold = kind.w > .5;
+                bool shown = (type < 2 && kinds[type] > .5 && runways[runway] > .5) || (hold && kinds[2] > .5);
+                gl_Position = vec4(2., 2., 2., 1.);
+                if (!shown || times.x >= now || min(from.y, to.y) > ceiling) return;
+
+                // The flight that is under way ends at this moment
+                float part = times.y > now ? (now - times.x) / (times.y - times.x) : 1.;
+                vec3 end = mix(from, to, part);
+                float up = shadow > .5 ? 0. : stretch;
+                vec4 a = projectionMatrix * viewMatrix * vec4(from.x, from.y * up, from.z, 1.);
+                vec4 b = projectionMatrix * viewMatrix * vec4(end.x, end.y * up, end.z, 1.);
+                const float near = .05;
+                if (a.w < near && b.w < near) return;
+                if (a.w < near) a = mix(a, b, (near - a.w) / (b.w - a.w));
+                if (b.w < near) b = mix(b, a, (near - b.w) / (a.w - b.w));
+
+                vec2 along = (b.xy / b.w - a.xy / a.w) * size;
+                along = length(along) > .0001 ? normalize(along) : vec2(1., 0.);
+                bool picked = abs(flight - chosen) < .5;
+                float fresh = trail > 0. ? exp((times.y - now) / trail) : 0.;
+                wide = (picked ? 2.2 : hold ? 1.5 : .9) + fresh;
+                vec4 place = position.x < .5 ? a : b;
+                place.xy += vec2(-along.y, along.x) * position.y * (wide + 1.) / size * 2. * place.w;
+                gl_Position = place;
+                side = position.y * (wide + 1.);
+
+                vec3 color = colorBy == 1 ? byHeight(mix(from.y, end.y, position.x))
+                    : colorBy == 2 ? sources[int(kind.z + .5)] : colors[runway];
+                float power = strength * (hold ? 1.8 : 1.) + fresh * .9;
+                if (chosen >= 0.) power = picked ? 3. : power * .25;
+                light = color * power * (shadow > .5 ? .22 : 1.);
+            }`,
+        fragmentShader: `
+            varying vec3 light; varying float side, wide;
+            void main() { gl_FragColor = vec4(light * clamp(wide + .5 - abs(side), 0., 1.), 1.); }`,
+        transparent: true, depthTest: false, depthWrite: false, side: THREE.DoubleSide,
+        blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor
+    });
+}
+
+const shadowLines = new THREE.Mesh(new THREE.InstancedBufferGeometry(), lineMaterial(true));
+const lines = new THREE.Mesh(shadowLines.geometry, lineMaterial(false));
+[shadowLines, lines].forEach(mesh => {
+    mesh.frustumCulled = false;
+    tracks.add(mesh);
+});
+
+// --- Data ------------------------------------------------------------------
+
+let airport = null;                 // [lat, lon]
+let flights = [];                   // without points, in the order of their number
+let segments = null;                // arrays as given to the graphics card
+let start = 0, end = 1;             // unix time of the first and last point
+let request = 0;
+
+const midnight = (date, days = 0) => new Date(date.getFullYear(), date.getMonth(), date.getDate() + days);
+const isoDay = date => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+
+function chosenPeriod() {
+    const today = midnight(new Date());
+    const monday = midnight(today, -((today.getDay() + 6) % 7));
+    const custom = id => { const [y, m, d] = $(id).value.split('-').map(Number); return new Date(y, m - 1, d); };
+    const [first, after] = {
+        today: () => [today, midnight(today, 1)],
+        yesterday: () => [midnight(today, -1), today],
+        week: () => [midnight(today, -7), midnight(today, 1)],
+        lastweek: () => [midnight(monday, -7), monday],
+        custom: () => [custom('from'), midnight(custom('to'), 1)]
+    }[settings.period]();
+    return [first.getTime() / 1000, after.getTime() / 1000];
+}
+
+/** Feet to add to an altitude for standard pressure, or null when the pressure is not known. */
+function pressureCorrection(pressure) {
+    let i = 0;
+    const feet = qnh => -145366.45 * (1 - (qnh / 1013.25) ** 0.190284);
+    return time => {
+        if (!pressure.length) return null;
+        while (i > 0 && pressure[i][0] > time) i--;
+        while (i < pressure.length - 1 && pressure[i + 1][0] <= time) i++;
+        const [before, after] = [pressure[i], pressure[i + 1]];
+        if (time < before[0]) return before[0] - time < PRESSURE_VALID ? feet(before[1]) : null;
+        if (after && after[0] - before[0] < 2 * PRESSURE_VALID) {
+            return feet(before[1] + (after[1] - before[1]) * (time - before[0]) / (after[0] - before[0]));
+        }
+        if (time - before[0] < PRESSURE_VALID) return feet(before[1]);
+        return after && after[0] - time < PRESSURE_VALID ? feet(after[1]) : null;
+    };
+}
+
+async function load(keepTime = false) {
+    const mine = ++request;
+    const [since, until] = chosenPeriod();
+    if (!(until > since)) return setText($('summary'), 'The last day is before the first.');
+    if (!keepTime) setText($('summary'), 'Loading…');
+    let data;
+    try {
+        const query = new URLSearchParams({ since, until, own: settings.own });
+        const response = await fetch(`/api/adsb/routes?${query}`);
+        if (response.status === 422) return setText($('summary'), 'Choose at most 31 days.');
+        if (!response.ok) throw new Error(response.status);
+        data = await response.json();
+    } catch (error) {
+        console.error(error);
+        if (mine === request) setText($('summary'), 'The routes could not be loaded. Is the receiver computer on?');
+        return;
+    }
+    if (mine !== request) return;
+    const wasAtEnd = moment >= end;
+    build(data, since, until);
+    if (!keepTime || wasAtEnd) moment = end;
+    showCounts(data);
+    applySettings();
+    if (!$('axis').options.length) {
+        showRunways(data.runways);
+        chooseAxis();
+        setView('angle', false);
+    }
+    if (!keepTime) chooseAxis();
+}
+
+function build(data, since, until) {
+    airport = data.airport;
+    const east = KM_PER_DEGREE * Math.cos(airport[0] * Math.PI / 180);
+    const correction = pressureCorrection(data.pressure);
+    const most = data.flights.reduce((sum, flight) => sum + flight.points.length, 0);
+    const [from, to] = [new Float32Array(most * 3), new Float32Array(most * 3)];
+    const [times, kind, flight] = [new Float32Array(most * 2), new Uint8Array(most * 4), new Float32Array(most)];
+    let count = 0;
+    flights = [];
+    start = Infinity;
+    end = -Infinity;
+    const chosen = flights[uniforms.chosen.value]?.key;
+
+    data.flights.forEach(item => {
+        const points = item.points.filter(point => point[0] >= since && point[0] < until);
+        const firstKnown = points.find(point => point[3] != null);
+        if (!firstKnown) return;
+        const type = item.kind ? KINDS.indexOf(item.kind) : 2;
+        const runway = RUNWAYS.indexOf(item.runway ?? UNKNOWN);
+        const info = {
+            key: `${item.icao} ${item.points[0][0]}`, name: item.callsign || item.icao, type, runway,
+            holds: item.holds, corrected: false
+        };
+        let altitude = firstKnown[3], last = null;
+        points.forEach(([time, lat, lon, feet, other]) => {
+            altitude = feet ?? altitude;
+            const add = correction(time);
+            if (add !== null) info.corrected = true;
+            const place = [(lon - airport[1]) * east,
+                Math.max(0, altitude + (add ?? 0) - AIRPORT_HEIGHT) * FOOT,
+                -(lat - airport[0]) * KM_PER_DEGREE];
+            start = Math.min(start, time);
+            end = Math.max(end, time);
+            const hold = item.holds.some(each => time >= each[0] && time <= each[1] + 1);
+            // No line where nobody received anything
+            if (last && time > last.time && time - last.time <= data.max_gap && (type < 2 || hold)) {
+                from.set(last.place, count * 3);
+                to.set(place, count * 3);
+                times.set([last.time - since, time - since], count * 2);
+                kind.set([runway, type, other | last.other, hold ? 1 : 0], count * 4);
+                flight[count++] = flights.length;
+            }
+            last = { time, place, other };
+        });
+        flights.push(info);
+    });
+    if (!flights.length) [start, end] = [since, Math.min(until, Date.now() / 1000)];
+    segments = { from, to, times, kind, flight, count, since };
+
+    const geometry = new THREE.InstancedBufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, -1, 0, 1, -1, 0, 1, 1, 0, 0, 1, 0]), 3));
+    geometry.setIndex([0, 1, 2, 0, 2, 3]);
+    [['from', from, 3], ['to', to, 3], ['times', times, 2], ['kind', kind, 4], ['flight', flight, 1]].forEach(
+        ([name, array, size]) => geometry.setAttribute(name,
+            new THREE.InstancedBufferAttribute(array.subarray(0, Math.max(count, 1) * size), size)));
+    geometry.instanceCount = count;
+    lines.geometry.dispose();
+    lines.geometry = shadowLines.geometry = geometry;
+    uniforms.chosen.value = chosen === undefined ? -1 : flights.findIndex(each => each.key === chosen);
+}
+
+// --- Map on the ground -----------------------------------------------------
+
+const TILE_LEVELS = [9, 14];
+const tiles = new Map();            // "z/x/y" -> mesh
+const textures = new THREE.TextureLoader().setCrossOrigin('anonymous');
+
+function tileBox(z, x, y) {
+    const east = KM_PER_DEGREE * Math.cos(airport[0] * Math.PI / 180);
+    const lon = column => (column / 2 ** z * 360 - 180 - airport[1]) * east;
+    const lat = row => -(Math.atan(Math.sinh(Math.PI * (1 - 2 * row / 2 ** z))) * 180 / Math.PI - airport[0]) * KM_PER_DEGREE;
+    return [lon(x), lat(y), lon(x + 1), lat(y + 1)];
+}
+
+function addTile(key, z, [west, north, east, south]) {
+    const geometry = new THREE.PlaneGeometry(east - west, south - north).rotateX(-Math.PI / 2);
+    const material = new THREE.ShaderMaterial({
+        uniforms: { map: { value: null } },
+        vertexShader: 'varying vec2 at; void main() { at = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
+        fragmentShader: `
+            uniform sampler2D map; varying vec2 at;
+            void main() {
+                vec3 color = 1. - texture2D(map, at).rgb;
+                float gray = dot(color, vec3(.3, .6, .1));
+                gl_FragColor = vec4(mix(vec3(gray), 1. - texture2D(map, at).brg, .12) * .55 + .03, 1.);
+            }`,
+        depthTest: false, depthWrite: false
+    });
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.position.set((west + east) / 2, 0, (north + south) / 2);
+    mesh.renderOrder = z;           // detailed tiles over coarse ones
+    mesh.visible = false;
+    tiles.set(key, mesh);
+    ground.add(mesh);
+    textures.load(`https://tile.openstreetmap.org/${key}.png`, texture => {
+        texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
+        material.uniforms.map.value = texture;
+        mesh.userData.loaded = true;
+        updateTiles();
+        draw();
+    }, undefined, () => { mesh.userData.failed = true; });
+}
+
+/** Show, and when needed request, only the tiles that are in view. */
+function updateTiles() {
+    if (!airport) return;
+    const wanted = new Set();
+    const frustum = new THREE.Frustum().setFromProjectionMatrix(
+        new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    const pixels = renderer.domElement.clientHeight / 2 / Math.tan(camera.fov * Math.PI / 360);
+    const visit = (z, x, y) => {
+        const box = tileBox(z, x, y);
+        const [west, north, east, south] = box;
+        if (Math.max(west, -east, north, -south) > RADIUS + 10) return;
+        const volume = new THREE.Box3(new THREE.Vector3(west, 0, north), new THREE.Vector3(east, 0.001, south));
+        if (!frustum.intersectsBox(volume)) return;
+        const key = `${z}/${x}/${y}`;
+        wanted.add(key);
+        if (!tiles.has(key)) addTile(key, z, box);
+        if (z < TILE_LEVELS[1] && (east - west) / Math.max(volume.distanceToPoint(camera.position), 0.1) * pixels > 420) {
+            [[0, 0], [1, 0], [0, 1], [1, 1]].forEach(([dx, dy]) => visit(z + 1, 2 * x + dx, 2 * y + dy));
+        }
+    };
+    if (ground.visible) {
+        const z = TILE_LEVELS[0], size = 2 ** z;
+        const column = Math.floor((airport[1] + 180) / 360 * size);
+        const row = Math.floor((1 - Math.asinh(Math.tan(airport[0] * Math.PI / 180)) / Math.PI) / 2 * size);
+        for (let dx = -3; dx <= 3; dx++) for (let dy = -3; dy <= 3; dy++) visit(z, column + dx, row + dy);
+    }
+    tiles.forEach((mesh, key) => { mesh.visible = wanted.has(key) && Boolean(mesh.userData.loaded); });
+    if (tiles.size > 400) {
+        [...tiles].filter(([key]) => !wanted.has(key)).slice(0, 200).forEach(([key, mesh]) => {
+            mesh.material.uniforms.map.value?.dispose();
+            mesh.geometry.dispose();
+            mesh.material.dispose();
+            ground.remove(mesh);
+            tiles.delete(key);
+        });
+    }
+}
+
+// --- Runways and height scale ----------------------------------------------
+
+const overlay = new THREE.Scene();
+const labels = [];                  // { element, place() -> Vector3 or null, align }
+let axisChosen = false;
+const runwayEnds = {};                // name -> { from, to } in km, from is where a landing starts
+
+function addLabel(className, text, place, align = '-50%, -50%') {
+    const element = h('span', { className }, text);
+    $('labels').append(element);
+    labels.push({ element, place, align });
+    return element;
+}
+
+function showRunways(runways) {
+    const east = KM_PER_DEGREE * Math.cos(airport[0] * Math.PI / 180);
+    const place = ([lat, lon]) => new THREE.Vector3((lon - airport[1]) * east, 0, -(lat - airport[0]) * KM_PER_DEGREE);
+    const points = [];
+    runways.forEach(({ names, ends }) => {
+        const [a, b] = ends.map(place);
+        runwayEnds[names[0]] = { from: a, to: b };
+        runwayEnds[names[1]] = { from: b, to: a };
+        const beside = b.clone().sub(a).normalize().cross(new THREE.Vector3(0, 1, 0)).multiplyScalar(0.045);
+        const corners = [a.clone().add(beside), a.clone().sub(beside), b.clone().sub(beside), b.clone().add(beside)];
+        points.push(...[0, 1, 2, 0, 2, 3].map(i => corners[i]));
+        overlay.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([a, b]),
+            new THREE.LineBasicMaterial({ color: '#ffffff', depthTest: false })));
+        [[names[0], a, b], [names[1], b, a]].forEach(([name, near, far]) => {
+            const at = near.clone().add(near.clone().sub(far).normalize().multiplyScalar(0.5));
+            addLabel('runway', name, () => camera.position.distanceTo(controls.target) < 160 && at);
+        });
+    });
+    overlay.add(new THREE.Mesh(new THREE.BufferGeometry().setFromPoints(points),
+        new THREE.MeshBasicMaterial({ color: '#ffffff', side: THREE.DoubleSide, depthTest: false })));
+    $('axis').append(...Object.keys(runwayEnds).sort().map(name => h('option', {}, name)));
+}
+
+/** Look along the runway with the most landings, until the user chooses another one. */
+function chooseAxis() {
+    if (axisChosen) return;
+    const landings = name => flights.filter(each => each.type === 0 && RUNWAYS[each.runway] === name).length;
+    $('axis').value = Object.keys(runwayEnds).reduce((best, name) => landings(name) > landings(best) ? name : best);
+}
+
+// Level lines through the point the camera turns around, so that heights there can be read
+const SCALE_LINES = 12;
+const scale = new THREE.LineSegments(
+    new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(SCALE_LINES * 6), 3)),
+    new THREE.LineBasicMaterial({ color: '#a3a8af', transparent: true, depthTest: false }));
+scale.frustumCulled = false;
+overlay.add(scale);
+const scalePlaces = Array.from({ length: SCALE_LINES }, () => ({ at: new THREE.Vector3(), shown: false }));
+const scaleLabels = scalePlaces.map(place => addLabel('height', '', () => place.shown && place.at, '0, -100%'));
+
+function updateScale() {
+    const level = Math.min(1, Math.max(0, (controls.getPolarAngle() * 180 / Math.PI - 60) / 15));
+    scale.visible = level > 0;
+    scale.material.opacity = 0.35 * level;
+    const distance = camera.position.distanceTo(controls.target);
+    const halfHeight = distance * Math.tan(camera.fov * Math.PI / 360);
+    const pixel = 2 * halfHeight / renderer.domElement.clientHeight;
+    const perFoot = FOOT * settings.stretch;
+    const step = [500, 1000, 2000, 5000, 10000, 20000].find(feet => feet * perFoot / pixel > 42) || 50000;
+    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+    const half = halfHeight * camera.aspect;
+    // Start to the right of the settings
+    const panel = innerWidth > 760 && !$('settings').hidden ? 315 * pixel : 10 * pixel;
+    const positions = scale.geometry.attributes.position;
+    scalePlaces.forEach((place, i) => {
+        const feet = i * step;
+        place.shown = level > 0.5 && feet <= 40000;
+        const y = place.shown ? feet * perFoot : 0;
+        place.at.set(controls.target.x, y, controls.target.z).addScaledVector(right, -half + panel);
+        positions.setXYZ(2 * i, place.at.x, y, place.at.z);
+        positions.setXYZ(2 * i + 1, controls.target.x + right.x * half, y, controls.target.z + right.z * half);
+        setText(scaleLabels[i], `${number(feet)} ft · ${number(feet * 0.3048)} m`);
+    });
+    positions.needsUpdate = true;
+}
+
+function updateLabels() {
+    const [width, height] = [innerWidth, innerHeight];
+    const taken = [];
+    // The chosen runway first: names that would be on top of another one are left out
+    const first = ({ element }) => Number(element.textContent === $('axis').value);
+    [...labels].sort((a, b) => first(b) - first(a)).forEach(({ element, place, align }) => {
+        const at = place();
+        const spot = at && at.clone().project(camera);
+        element.hidden = !spot || spot.z > 1 || Math.abs(spot.x) > 1.05 || Math.abs(spot.y) > 1.05
+            || taken.some(each => Math.abs(each.x - spot.x) * width < 76 && Math.abs(each.y - spot.y) * height < 36);
+        if (!element.hidden) {
+            taken.push(spot);
+            element.style.transform = `translate(${(spot.x + 1) / 2 * width}px, ${(1 - spot.y) / 2 * height}px) translate(${align})`;
+        }
+    });
+}
+
+// --- Points of view --------------------------------------------------------
+
+let journey = null;
+
+/** Direction from the airport to the camera: compass bearing and degrees above the horizon. */
+function setView(name, smooth = true) {
+    const runway = runwayEnds[$('axis').value];
+    if (!runway) return;
+    const landing = runway.to.clone().sub(runway.from).normalize();
+    const bearing = Math.atan2(landing.x, -landing.z) * 180 / Math.PI;
+    const view = {
+        top: { bearing: 180, above: 89.9, distance: 190, target: [0, 0, 0] },
+        angle: { bearing: 205, above: 32, distance: 170, target: [0, 2, 0] },
+        side: { bearing: bearing + 90, above: 0, distance: 130, target: [0, 15, 0] },
+        along: { bearing: bearing + 180, above: 5, distance: 50, target: [runway.from.x, 0.5 * settings.stretch, runway.from.z] }
+    }[name];
+    // A narrow window needs more distance for the same width
+    const distance = view.distance * Math.max(1, 1.5 / camera.aspect);
+    const offset = new THREE.Vector3().setFromSphericalCoords(distance,
+        (90 - view.above) * Math.PI / 180, (180 - view.bearing) * Math.PI / 180);
+    const target = new THREE.Vector3(...view.target);
+    const now = new THREE.Spherical().setFromVector3(camera.position.clone().sub(controls.target));
+    const then = new THREE.Spherical().setFromVector3(offset);
+    then.theta = now.theta + Math.atan2(Math.sin(then.theta - now.theta), Math.cos(then.theta - now.theta));
+    journey = { began: performance.now(), length: smooth ? 900 : 0, now, then, from: controls.target.clone(), target };
+    draw();
+}
+
+function travel(time) {
+    if (!journey) return;
+    const part = journey.length ? Math.min((time - journey.began) / journey.length, 1) : 1;
+    const smooth = part * part * (3 - 2 * part);
+    const mix = name => journey.now[name] + (journey.then[name] - journey.now[name]) * smooth;
+    controls.target.lerpVectors(journey.from, journey.target, smooth);
+    camera.position.setFromSphericalCoords(mix('radius'), Math.max(mix('phi'), 0.001), mix('theta')).add(controls.target);
+    if (part === 1) journey = null;
+    dirty = true;
+}
+
+// --- Drawing ---------------------------------------------------------------
+
+let dirty = true;
+let moment = 1;                     // unix time up to which flights are shown
+let playing = false;
+let speed = 1;
+let previous = 0;
+const PLAY_SECONDS = 60;            // for the whole period, at speed 1
+
+function draw() { dirty = true; }
+
+function frame(time) {
+    requestAnimationFrame(frame);
+    const elapsed = Math.min(time - previous, 100) / 1000;
+    previous = time;
+    travel(time);
+    controls.update();
+    if (playing) {
+        moment += elapsed * speed * (end - start) / PLAY_SECONDS;
+        if (moment >= end) {
+            moment = end;
+            playing = false;
+        }
+        dirty = true;
+    }
+    if (!dirty || !segments) return;
+    dirty = false;
+    showTime();
+    const distance = camera.position.distanceTo(controls.target);
+    camera.near = distance / 100;
+    camera.far = distance + 1000;
+    camera.updateProjectionMatrix();
+    camera.updateMatrixWorld();
+    uniforms.now.value = moment >= end ? 1e9 : moment - segments.since;
+    uniforms.trail.value = moment >= end ? 0 : Math.max(60, (end - start) / PLAY_SECONDS * speed * 0.35);
+    // Seen level, the map is a line; anything else would only be in the way
+    const level = controls.getPolarAngle() > 89 * Math.PI / 180;
+    ground.visible = !level;
+    shadowLines.visible = settings.shadow && !level;
+    updateScale();
+    updateTilesSoon();
+    updateLabels();
+
+    renderer.setRenderTarget(glow);
+    renderer.setClearColor(0, 0);
+    renderer.clear();
+    renderer.render(tracks, camera);
+    renderer.setRenderTarget(null);
+    renderer.setClearColor('#0d0f12', 1);
+    renderer.clear();
+    renderer.render(ground, camera);
+    renderer.render(overlay, camera);
+    renderer.render(screen, screenCamera);
+}
+
+let tileTimer = null;
+function updateTilesSoon() {
+    tileTimer ??= setTimeout(() => {
+        tileTimer = null;
+        updateTiles();
+        draw();
+    }, 150);
+}
+
+function resize() {
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    renderer.setSize(innerWidth, innerHeight, false);
+    camera.aspect = innerWidth / innerHeight;
+    const size = renderer.getDrawingBufferSize(new THREE.Vector2());
+    glow.setSize(size.x, size.y);
+    // Widths are in pixels of the page, also on a sharp screen
+    uniforms.size.value.set(innerWidth, innerHeight);
+    draw();
+}
+
+// --- Settings, legend and time ---------------------------------------------
+
+function applySettings() {
+    document.querySelectorAll('[data-setting]').forEach(input => {
+        const value = settings[input.dataset.setting];
+        if (input.type === 'checkbox') input.checked = value;
+        else input.value = value;
+    });
+    $('period').value = settings.period;
+    $('dates').hidden = settings.period !== 'custom';
+    setText($('ceiling-text'), settings.ceiling >= 25000 ? 'all heights' : `${number(settings.ceiling)} ft`);
+    setText($('stretch-text'), String(settings.stretch));
+    setText($('note'), settings.stretch > 1 ? `Heights are drawn ${settings.stretch}× too large` : 'Heights are to scale');
+
+    uniforms.stretch.value = settings.stretch;
+    uniforms.ceiling.value = settings.ceiling >= 25000 ? 1e6 : settings.ceiling * FOOT;
+    uniforms.kinds.value = [settings.arrivals, settings.departures, settings.holds].map(Number);
+    uniforms.runways.value = RUNWAYS.map(name => Number(!settings.hidden.includes(name)));
+    uniforms.colorBy.value = ['runway', 'height', 'source'].indexOf(settings.color);
+    // One flight must be visible, and a thousand must still show which route is busier
+    uniforms.strength.value = Math.min(0.9, 3 / Math.sqrt(Math.max(flights.length, 1))) * 2 ** settings.brightness;
+    showLegend();
+    draw();
+}
+
+function showCounts(data) {
+    const count = type => flights.filter(each => each.type === type).length;
+    const holding = flights.filter(each => each.holds.length).length;
+    setText($('count-arrivals'), number(count(0)));
+    setText($('count-departures'), number(count(1)));
+    setText($('count-holds'), number(holding));
+    const since = data.recorded_since && new Date(data.recorded_since * 1000);
+    const text = `${number(count(0) + count(1))} flights, ${stamp(start)} to ${stamp(end)}.`;
+    setText($('summary'), flights.length ? text
+        : since ? `Nothing recorded in this period. The first flight is of ${since.toLocaleDateString('en-GB', { day: 'numeric', month: 'long' })}.`
+            : 'Nothing recorded yet. Flights appear about half a minute after they are received.');
+
+    const used = data.pressure.map(each => each[1]);
+    const uncorrected = flights.filter(each => !each.corrected).length;
+    setText($('pressure'), 'Aircraft send their altitude for a standard air pressure. '
+        + (used.length ? `Here it is corrected for the real pressure (${Math.round(Math.min(...used))} to ${Math.round(Math.max(...used))} hPa), and shown as height above the airport. ` : '')
+        + (uncorrected ? `For ${number(uncorrected)} flights the pressure is not known: they can be drawn hundreds of feet too high or too low.` : ''));
+}
+
+function showLegend() {
+    $('runways').replaceChildren(...RUNWAYS.map((name, i) => {
+        const count = flights.filter(each => each.runway === i && each.type < 2).length;
+        const button = h('button', { 'aria-pressed': !settings.hidden.includes(name) },
+            h('i', { className: 'swatch', style: { background: settings.color === 'runway' ? COLORS[i] : '#a3a8af' } }),
+            name, h('small', {}, number(count)));
+        button.onclick = () => {
+            settings.hidden = settings.hidden.includes(name)
+                ? settings.hidden.filter(each => each !== name) : [...settings.hidden, name];
+            save();
+            applySettings();
+        };
+        return button;
+    }));
+    const legend = {
+        runway: () => [],
+        source: () => SOURCE_NAMES.map((name, i) =>
+            h('span', {}, h('i', { className: 'swatch', style: { background: SOURCE_COLORS[i] } }), name)),
+        height: () => [
+            h('div', { className: 'bar', style: { background: `linear-gradient(90deg, ${Array.from({ length: 11 }, (_, i) => {
+                const feet = i * 2500;
+                return `hsl(${feet < 10000 ? 25 + feet / 10000 * 115 : 140 + (feet - 10000) / 15000 * 160} 90% 60%)`;
+            }).join(', ')})` } }),
+            h('div', { className: 'ticks' }, ...['0', '10,000', '25,000 ft'].map(text => h('span', {}, text)))]
+    }[settings.color]();
+    $('legend').replaceChildren(...legend);
+}
+
+const clock = time => new Date(time * 1000).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+const stamp = time => `${new Date(time * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} ${clock(time)}`;
+
+function showTime() {
+    setText($('time'), stamp(moment));
+    setText($('play'), playing ? '❚❚' : '▶');
+    $('play').setAttribute('aria-label', playing ? 'Pause' : 'Play');
+    if (document.activeElement !== $('position') || playing) {
+        $('position').value = (moment - start) / (end - start || 1) * 1000;
+    }
+}
+
+// --- Pointing at a flight --------------------------------------------------
+
+/** The line closest to a point of the page, within a few pixels. */
+function pick(x, y) {
+    if (!segments) return null;
+    const matrix = new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).elements;
+    const { from, to, times, kind, flight, count } = segments;
+    const { kinds: { value: kinds }, runways: { value: runways }, now: { value: now }, ceiling: { value: ceiling } } = uniforms;
+    let best = null, nearest = 64;
+    const project = (array, i) => {
+        const [a, b, c] = [array[i], array[i + 1] * settings.stretch, array[i + 2]];
+        const w = matrix[3] * a + matrix[7] * b + matrix[11] * c + matrix[15];
+        return w < 0.05 ? null : [
+            ((matrix[0] * a + matrix[4] * b + matrix[8] * c + matrix[12]) / w + 1) / 2 * innerWidth,
+            (1 - (matrix[1] * a + matrix[5] * b + matrix[9] * c + matrix[13]) / w) / 2 * innerHeight];
+    };
+    for (let i = 0; i < count; i++) {
+        const type = kind[4 * i + 1];
+        if (!((type < 2 && kinds[type] && runways[kind[4 * i]]) || (kind[4 * i + 3] && kinds[2]))) continue;
+        if (times[2 * i] >= now || Math.min(from[3 * i + 1], to[3 * i + 1]) > ceiling) continue;
+        const a = project(from, 3 * i);
+        if (!a || Math.abs(a[0] - x) > 400 || Math.abs(a[1] - y) > 400) continue;
+        const b = project(to, 3 * i);
+        if (!b) continue;
+        const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+        const part = Math.min(1, Math.max(0, ((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy || 1)));
+        const distance = (a[0] + part * dx - x) ** 2 + (a[1] + part * dy - y) ** 2;
+        if (distance < nearest) {
+            nearest = distance;
+            best = { flight: flight[i], time: times[2 * i] + segments.since, other: kind[4 * i + 2],
+                feet: (from[3 * i + 1] + (to[3 * i + 1] - from[3 * i + 1]) * part) / FOOT };
+        }
+    }
+    return best;
+}
+
+function describe({ flight, time, feet, other }) {
+    const info = flights[flight];
+    const runway = RUNWAYS[info.runway];
+    const what = info.type === 2 ? 'Passing by' : `${info.type ? 'Departure' : 'Arrival'}, ${runway === UNKNOWN ? 'runway not seen' : `runway ${runway}`}`;
+    const circles = info.holds.reduce((sum, each) => sum + each[2], 0);
+    return [h('strong', {}, info.name), what, h('br'),
+        `${stamp(time)}, ${number(feet / 50) === '0' ? 'on the ground' : `${number(Math.round(feet / 50) * 50)} ft up`}`, h('br'),
+        `Received by ${other ? 'others' : 'my antenna'}`,
+        ...(circles ? [h('br'), `${circles} ${circles === 1 ? 'circle' : 'circles'} in a holding pattern`] : [])];
+}
+
+let hoverTimer = null;
+function hover(event) {
+    const { clientX: x, clientY: y, buttons } = event;
+    clearTimeout(hoverTimer);
+    if (buttons || playing) return $('tip').hidden = true;
+    hoverTimer = setTimeout(() => {
+        const found = pick(x, y);
+        $('tip').hidden = !found;
+        if (!found) return;
+        $('tip').replaceChildren(...describe(found));
+        $('tip').style.left = `${Math.min(x + 14, innerWidth - $('tip').offsetWidth - 8)}px`;
+        $('tip').style.top = `${Math.max(y - $('tip').offsetHeight - 10, 8)}px`;
+    }, 40);
+}
+
+// --- Controls --------------------------------------------------------------
+
+function bind() {
+    document.querySelectorAll('[data-setting]').forEach(input => {
+        input.oninput = () => {
+            const name = input.dataset.setting;
+            settings[name] = input.type === 'checkbox' ? input.checked : input.type === 'range' ? input.valueAsNumber : input.value;
+            save();
+            applySettings();
+            if (name === 'own') load();
+        };
+    });
+    const week = midnight(new Date(), -6);
+    $('from').value = isoDay(week);
+    $('to').value = isoDay(new Date());
+    $('period').onchange = () => {
+        settings.period = $('period').value;
+        save();
+        applySettings();
+        load();
+    };
+    ['from', 'to'].forEach(id => { $(id).onchange = () => { if ($(id).value) load(); }; });
+    document.querySelectorAll('[data-view]').forEach(button => { button.onclick = () => setView(button.dataset.view); });
+    $('axis').onchange = () => {
+        axisChosen = true;
+        setView('along');
+    };
+    $('play').onclick = () => {
+        if (!playing && moment >= end) moment = start;
+        playing = !playing;
+        draw();
+    };
+    $('position').oninput = () => {
+        playing = false;
+        moment = start + $('position').valueAsNumber / 1000 * (end - start);
+        draw();
+    };
+    $('speed').onclick = () => {
+        speed = { 1: 2, 2: 4, 4: 0.25, 0.25: 0.5, 0.5: 1 }[speed];
+        setText($('speed'), `${speed}×`);
+    };
+    const collapse = hidden => {
+        $('settings').hidden = hidden;
+        setText($('collapse'), hidden ? '+' : '–');
+        $('collapse').setAttribute('aria-expanded', !hidden);
+        draw();
+    };
+    $('collapse').onclick = () => collapse(!$('settings').hidden);
+    if (innerWidth <= 760) collapse(true);
+
+    const canvas = renderer.domElement;
+    let pressed = null;
+    controls.addEventListener('change', draw);
+    controls.addEventListener('start', () => { journey = null; });
+    canvas.addEventListener('pointermove', hover);
+    canvas.addEventListener('pointerleave', () => { clearTimeout(hoverTimer); $('tip').hidden = true; });
+    canvas.addEventListener('pointerdown', event => { pressed = [event.clientX, event.clientY]; });
+    canvas.addEventListener('click', event => {
+        if (!pressed || Math.hypot(event.clientX - pressed[0], event.clientY - pressed[1]) > 4) return;
+        const found = pick(event.clientX, event.clientY);
+        uniforms.chosen.value = found && found.flight !== uniforms.chosen.value ? found.flight : -1;
+        draw();
+    });
+    addEventListener('resize', resize);
+}
+
+bind();
+resize();
+applySettings();
+load();
+requestAnimationFrame(frame);
+setInterval(() => {
+    // New flights, when the period is not over yet
+    if (!document.hidden && !playing && chosenPeriod()[1] > Date.now() / 1000) load(true);
+}, 60000);

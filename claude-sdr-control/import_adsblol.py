@@ -1,0 +1,224 @@
+"""
+Fill the routes around Brussels Airport with days from the adsb.lol archive.
+
+    python import_adsblol.py 2026-12-30            one day
+    python import_adsblol.py 2026-12-24 2026-12-30 all days from the first to the last
+
+A day is read from https://github.com/adsblol/globe_history_2026 (one repository
+per year), about 2.7 GB, and appears there the next morning. Nothing of it is
+kept except the flights to and from the airport and the air pressure. The data
+is from adsb.lol under the Open Database License (ODbL) 1.0.
+"""
+
+import argparse
+import gzip
+import io
+import json
+import math
+import re
+import sys
+import tarfile
+import time
+import urllib.error
+import urllib.request
+from datetime import date, datetime, timedelta, timezone
+from typing import Iterator, List, Optional, Tuple
+
+from src.claude_sdr.adsb_history import FLIGHT_GAP
+from src.claude_sdr.airport_routes import Pressure, RADIUS_KM, network_row, relevant, to_km
+from src.claude_sdr.database import ADSBNetworkTrack, Base, create_session_factory
+
+SOURCE = 'adsb.lol'
+RELEASES = 'https://api.github.com/repos/adsblol/globe_history_{year}/releases/tags/v{day}-planes-readsb-{server}-0'
+HEADERS = {'User-Agent': 'sdr-dashboard'}
+SKIP_BY_REQUEST = 4_000_000       # bytes; a smaller piece is quicker to read than to request around
+# Most aircraft in the archive never came near Belgium; this finds out without parsing
+NEARBY = re.compile(rb',(?:49|50|51)\.\d+,[2-6]\.\d+,')
+
+
+class RemoteFile(io.RawIOBase):
+    """Files on a web server as one file, of which only the needed parts are requested."""
+
+    def __init__(self, parts: List[Tuple[str, int]], opener=urllib.request.urlopen):
+        self.parts = parts
+        self.size = sum(size for _, size in parts)
+        self.opener = opener
+        self.position = 0
+        self.received = 0
+        self._response = None
+        self._at = 0              # position of the open response
+
+    def readable(self):
+        return True
+
+    def seekable(self):
+        return True
+
+    def tell(self):
+        return self.position
+
+    def seek(self, offset, whence=io.SEEK_SET):
+        self.position = offset + {io.SEEK_SET: 0, io.SEEK_CUR: self.position, io.SEEK_END: self.size}[whence]
+        return self.position
+
+    def readinto(self, buffer):
+        for attempt in range(6):
+            try:
+                data = self._read(min(len(buffer), self.size - self.position))
+                buffer[:len(data)] = data
+                return len(data)
+            except OSError:                       # includes failed and interrupted requests
+                self._response = None
+                if attempt == 5:
+                    raise
+                time.sleep(2 ** attempt)
+
+    def _read(self, size: int) -> bytes:
+        if size <= 0:
+            return b''
+        gap = self.position - self._at
+        if self._response is None or not 0 <= gap <= SKIP_BY_REQUEST:
+            self._open()
+        while self._at < self.position:
+            skipped = len(self._response.read(min(self.position - self._at, 1 << 20)))
+            if not skipped:
+                break                             # the next part starts here
+            self._at += skipped
+            self.received += skipped
+        data = self._response.read(size) if self._at == self.position else b''
+        if not data:
+            self._open()
+            data = self._response.read(size)
+            if not data:
+                raise OSError('The download stopped')
+        self._at += len(data)
+        self.received += len(data)
+        self.position += len(data)
+        return data
+
+    def _open(self):
+        if self._response:
+            self._response.close()
+        start = self.position
+        for url, size in self.parts:
+            if start < size:
+                break
+            start -= size
+        request = urllib.request.Request(url, headers={**HEADERS, 'Range': f'bytes={start}-'})
+        self._response = self.opener(request, timeout=60)
+        self._at = self.position
+
+
+def find_release(day: date) -> List[Tuple[str, int]]:
+    """Files of a day; the second server is the spare for when the first was down."""
+    found = []
+    for server in ('prod', 'staging'):
+        url = RELEASES.format(year=day.year, day=day.strftime('%Y.%m.%d'), server=server)
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=HEADERS), timeout=30) as response:
+                assets = json.load(response)['assets']
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                raise
+            continue
+        found.append(sorted((asset['browser_download_url'], asset['size']) for asset in assets))
+    if not found:
+        raise LookupError(f'adsb.lol has no archive of {day} yet')
+    sizes = [sum(size for _, size in files) for files in found]
+    return found[1] if len(found) > 1 and sizes[0] < sizes[1] / 2 else found[0]
+
+
+def flights(trace: dict, pressure: Pressure) -> Iterator[Tuple[Optional[str], List[list]]]:
+    """Callsign and points of each flight near the airport in a trace file of readsb."""
+    callsign, points = None, []
+    for entry in trace['trace']:
+        seconds, lat, lon, altitude, speed, heading = entry[:6]
+        moment = trace['timestamp'] + seconds
+        distance = math.hypot(*to_km(lat, lon))
+        if points and (altitude == 'ground' or moment - points[-1][0] > FLIGHT_GAP):
+            yield callsign, points
+            callsign, points = None, []
+        if altitude == 'ground' or distance > RADIUS_KM:
+            continue
+        details = entry[8] or {}
+        callsign = (details.get('flight') or '').strip() or callsign
+        if distance <= 50:
+            pressure.add(moment, altitude, details.get('nav_qnh'))
+        points.append([round(moment, 1), round(lat, 5), round(lon, 5), altitude,
+                       speed and round(speed), None if heading is None else round(heading)])
+    if points:
+        yield callsign, points
+
+
+def read_archive(file, pressure: Pressure, progress=lambda: None) -> List[ADSBNetworkTrack]:
+    rows = []
+    with tarfile.open(fileobj=file, mode='r:') as archive:
+        for member in archive:
+            archive.members = []                  # tarfile remembers all of them otherwise
+            match = re.search(r'traces/../trace_full_([0-9a-f]{6})\.json$', member.name)
+            if not match:
+                continue
+            progress()
+            data = archive.extractfile(member).read()
+            if data[:2] == b'\x1f\x8b':
+                data = gzip.decompress(data)
+            if not NEARBY.search(data):
+                continue
+            for callsign, points in flights(json.loads(data), pressure):
+                if relevant(points):
+                    rows.append(network_row(SOURCE, match[1].upper(), callsign, points))
+    return rows
+
+
+def store(session_factory, day: date, rows: List[ADSBNetworkTrack], pressure: Pressure):
+    """Replace what was imported of this day before."""
+    start = datetime(day.year, day.month, day.day, tzinfo=timezone.utc).timestamp()
+    with session_factory() as db:
+        db.query(ADSBNetworkTrack).filter(
+            ADSBNetworkTrack.source == SOURCE, ADSBNetworkTrack.start_time >= start,
+            ADSBNetworkTrack.start_time < start + 86400).delete()
+        db.add_all(rows)
+        pressure.save(db)
+        db.commit()
+
+
+def import_day(session_factory, day: date):
+    file = RemoteFile(find_release(day))
+    began = shown = time.monotonic()
+
+    def progress():
+        nonlocal shown
+        if time.monotonic() - shown >= 30:
+            shown = time.monotonic()
+            print(f'{day}: {file.position / file.size:.0%}, {file.received / 1e9:.2f} GB received', flush=True)
+
+    pressure = Pressure()
+    rows = read_archive(io.BufferedReader(file, 1 << 18), pressure, progress)
+    if not rows:
+        raise LookupError(f'The archive of {day} has no flights near the airport')
+    store(session_factory, day, rows, pressure)
+    print(f'{day}: {len(rows)} flights, {file.received / 1e9:.2f} GB in '
+          f'{(time.monotonic() - began) / 60:.0f} minutes', flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Add days from the adsb.lol archive to the airport routes.')
+    parser.add_argument('first', type=date.fromisoformat, help='day as YYYY-MM-DD')
+    parser.add_argument('last', type=date.fromisoformat, nargs='?', help='last day, when more than one')
+    options = parser.parse_args()
+    last = options.last or options.first
+    session_factory = create_session_factory()
+    Base.metadata.create_all(session_factory.kw['bind'])
+    day, failed = options.first, False
+    while day <= last:
+        try:
+            import_day(session_factory, day)
+        except (LookupError, OSError, tarfile.TarError) as e:
+            print(f'{day}: {e}', file=sys.stderr, flush=True)
+            failed = True
+        day += timedelta(days=1)
+    sys.exit(failed)
+
+
+if __name__ == '__main__':
+    main()

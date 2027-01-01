@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Routes around Brussels Airport</title>
+    <link rel="stylesheet" href="airport-routes.css">
+    <script type="importmap">
+    {
+        "imports": {
+            "three": "https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.min.js",
+            "three/orbit": "https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/controls/OrbitControls.js"
+        },
+        "integrity": {
+            "https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.min.js": "sha384-kpr3QEh3zBB1JNRR3Gw6ivsRaHFnU6x5SBj7N0Pu3WQQp2BBy+C6pUvpRFEmHj41",
+            "https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.core.min.js": "sha384-/G9KyhRndq5peZHkugkg7ilFZtpCWJ+pcSqJV3w6O25tUsZpFYX6tZVuEXKSKZGh",
+            "https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/controls/OrbitControls.js": "sha384-SI/9FNp6Nsln63lGAFjkNogkYfVn0E6wkWnoxFT6ttNnAJIEZ3/vK3RWkRva1Pzi"
+        }
+    }
+    </script>
+    <script type="module" src="airport-routes.js"></script>
+</head>
+<body>
+    <canvas id="view" aria-label="Flown routes around Brussels Airport in 3D"></canvas>
+    <div id="labels" aria-hidden="true"></div>
+
+    <aside id="panel">
+        <header>
+            <h1>Brussels Airport routes</h1>
+            <a href="adsb-dashboard.html">Live map</a>
+            <button id="collapse" aria-label="Hide or show the settings" aria-expanded="true">–</button>
+        </header>
+        <div id="settings">
+            <section>
+                <label class="line">Period
+                    <select id="period">
+                        <option value="today">Today</option>
+                        <option value="yesterday">Yesterday</option>
+                        <option value="week">Last 7 days</option>
+                        <option value="lastweek">Last week, Mon–Sun</option>
+                        <option value="custom">Choose dates…</option>
+                    </select>
+                </label>
+                <div id="dates" class="line" hidden>
+                    <input type="date" id="from" aria-label="First day">
+                    <span>to</span>
+                    <input type="date" id="to" aria-label="Last day">
+                </div>
+                <p id="summary" role="status">Loading…</p>
+            </section>
+
+            <section>
+                <h2>Show</h2>
+                <label><input type="checkbox" data-setting="arrivals"> Arrivals <span id="count-arrivals"></span></label>
+                <label><input type="checkbox" data-setting="departures"> Departures <span id="count-departures"></span></label>
+                <label><input type="checkbox" data-setting="holds"> Holding patterns <span id="count-holds"></span></label>
+                <h2>Runway</h2>
+                <div id="runways"></div>
+            </section>
+
+            <section>
+                <label class="line">Color
+                    <select data-setting="color">
+                        <option value="runway">By runway</option>
+                        <option value="height">By height</option>
+                        <option value="source">By receiver</option>
+                    </select>
+                </label>
+                <div id="legend"></div>
+                <label class="line">Brightness <input type="range" data-setting="brightness" min="-3" max="3" step="0.25"></label>
+                <label class="line">Up to <output id="ceiling-text"></output>
+                    <input type="range" data-setting="ceiling" min="1000" max="25000" step="500" aria-label="Highest height shown"></label>
+                <label class="line">Height × <output id="stretch-text"></output>
+                    <input type="range" data-setting="stretch" min="1" max="12" step="1" aria-label="Height stretched"></label>
+                <label><input type="checkbox" data-setting="shadow"> Shadow on the ground</label>
+                <label><input type="checkbox" data-setting="own"> Only what my antenna received</label>
+            </section>
+
+            <details>
+                <summary>About these lines</summary>
+                <p>These are routes as flown, worked out from received positions. They are not official procedures.</p>
+                <p>A runway is only named when the aircraft was seen in line with it. Gaps in a line were not received by anyone.</p>
+                <p>Holding patterns are full circles at nearly the same altitude, above 4,000 ft.</p>
+                <p id="pressure"></p>
+                <p>Other receivers: <a href="https://adsb.fi" target="_blank" rel="noopener">adsb.fi</a> and
+                    <a href="https://www.adsb.lol" target="_blank" rel="noopener">adsb.lol</a>
+                    (<a href="https://opendatacommons.org/licenses/odbl/1-0/" target="_blank" rel="noopener">ODbL</a>).
+                    Runways: <a href="https://ourairports.com/data/" target="_blank" rel="noopener">OurAirports</a>.</p>
+            </details>
+        </div>
+    </aside>
+
+    <div id="cameras" role="group" aria-label="Point of view">
+        <button data-view="top">Top</button>
+        <button data-view="angle">Angle</button>
+        <button data-view="side">Side</button>
+        <button data-view="along">Along</button>
+        <select id="axis" aria-label="Runway for the side and along views"></select>
+    </div>
+
+    <div id="player">
+        <button id="play" aria-label="Play">▶</button>
+        <output id="time"></output>
+        <input id="position" type="range" min="0" max="1000" step="any" value="1000" aria-label="Moment">
+        <button id="speed" title="Playback speed">1×</button>
+    </div>
+    <div id="note"></div>
+    <div id="tip" role="tooltip" hidden></div>
+    <div id="credit">&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors
+        · <a href="https://adsb.fi" target="_blank" rel="noopener">adsb.fi</a>
+        · <a href="https://www.adsb.lol" target="_blank" rel="noopener">adsb.lol</a></div>
+</body>
+</html>

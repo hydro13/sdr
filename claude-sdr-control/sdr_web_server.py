@@ -47,6 +47,7 @@ from src.claude_sdr.parsers.subghz import SubGHzParser
 from src.claude_sdr.parsers.recon import ReconParser
 from src.claude_sdr.adsb_api import create_adsb_router
 from src.claude_sdr.adsb_history import ADSBHistory, emergency_text
+from src.claude_sdr.airport_routes import NetworkRecorder, create_routes_router
 from src.claude_sdr.beast_output import BeastOutput
 from src.claude_sdr.network_aircraft import NetworkAircraft, create_network_router
 from src.claude_sdr.aircraft_registry import AircraftRegistry
@@ -187,6 +188,7 @@ recon_parser: Optional[ReconParser] = None
 replay_mode: bool = True  # Toggle between LIVE and REPLAY mode (default: REPLAY to prevent blocking)
 update_interval: float = 2.0  # Update interval in seconds (configurable via API)
 aircraft_updated = asyncio.Event()  # Set when the ADS-B decoder has news
+network_recorder: Optional[NetworkRecorder] = None  # Flights near the airport heard by others
 adsb_history: Optional[ADSBHistory] = None  # Flights, range and alerts (set at startup)
 aircraft_registry: Optional[AircraftRegistry] = None  # Type and registration per aircraft
 beast_output = BeastOutput()  # Received messages for other programs
@@ -1122,11 +1124,16 @@ async def startup_event():
         # runs on the PortaPack. Use /api/portapack/start_app to switch apps.
 
     # Flights, range and alerts, next to the aircraft registry
-    global adsb_history, aircraft_registry
+    global adsb_history, aircraft_registry, network_recorder
     aircraft_registry = AircraftRegistry(Path(__file__).parent / 'data' / 'aircraft.db')
     adsb_history = ADSBHistory(create_session_factory(), aircraft_registry, receiver_position_from_env())
     app.include_router(create_adsb_router(adsb_history, aircraft_registry, lambda: adsb_decoder, ENV_FILE))
-    app.include_router(create_network_router(NetworkAircraft(), adsb_history, aircraft_registry))
+    network = NetworkAircraft()
+    app.include_router(create_network_router(network, adsb_history, aircraft_registry))
+    app.include_router(create_routes_router(adsb_history.session_factory))
+    if os.getenv('SDR_RECORD_NETWORK') == '1':
+        network_recorder = NetworkRecorder(network, adsb_history.session_factory)
+        network_recorder.task = asyncio.create_task(network_recorder.run())
 
     # Offer received messages to other programs on this computer
     beast_port = int(os.getenv('SDR_BEAST_PORT') or 30005)
@@ -1172,6 +1179,8 @@ async def shutdown_event():
     if adsb_history:
         async with adsb_history.lock:
             await asyncio.to_thread(adsb_history.flush)
+    if network_recorder:
+        await network_recorder.stop()
 
     if portapack and portapack.connected:
         portapack.disconnect()
