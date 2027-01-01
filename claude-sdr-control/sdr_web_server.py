@@ -19,6 +19,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import List, Dict, Optional
 import logging
+import os
 import traceback
 import subprocess
 import psutil
@@ -46,6 +47,7 @@ from src.claude_sdr.parsers.subghz import SubGHzParser
 from src.claude_sdr.parsers.recon import ReconParser
 from src.claude_sdr.adsb_api import create_adsb_router
 from src.claude_sdr.adsb_history import ADSBHistory, emergency_text
+from src.claude_sdr.beast_output import BeastOutput
 from src.claude_sdr.network_aircraft import NetworkAircraft, create_network_router
 from src.claude_sdr.aircraft_registry import AircraftRegistry
 from src.claude_sdr.decoders import (
@@ -187,6 +189,7 @@ update_interval: float = 2.0  # Update interval in seconds (configurable via API
 aircraft_updated = asyncio.Event()  # Set when the ADS-B decoder has news
 adsb_history: Optional[ADSBHistory] = None  # Flights, range and alerts (set at startup)
 aircraft_registry: Optional[AircraftRegistry] = None  # Type and registration per aircraft
+beast_output = BeastOutput()  # Received messages for other programs
 ADSB_SAVE_INTERVAL = 30  # Seconds between writes of the ADS-B history
 ADSB_FORGET_AFTER = 600  # Seconds without messages before an aircraft leaves memory
 AIRCRAFT_MIN_INTERVAL = 0.1  # Gateway mode: most frequent ADS-B push to browsers (seconds)
@@ -475,6 +478,8 @@ async def _start_gateway_decoder(decoder_name: str):
             line = line.strip()
             if line:
                 getattr(target_parser, parse_method)(line)
+                if decoder_name == 'adsb':
+                    beast_output.send(line.split()[1])
         if decoder_name == 'adsb':
             aircraft_updated.set()
 
@@ -1123,6 +1128,11 @@ async def startup_event():
     app.include_router(create_adsb_router(adsb_history, aircraft_registry, lambda: adsb_decoder, ENV_FILE))
     app.include_router(create_network_router(NetworkAircraft(), adsb_history, aircraft_registry))
 
+    # Offer received messages to other programs on this computer
+    beast_port = int(os.getenv('SDR_BEAST_PORT') or 30005)
+    if beast_port:
+        await beast_output.start(os.getenv('SDR_BEAST_HOST') or '127.0.0.1', beast_port)
+
     # Initialize APRS parser
     global aprs_parser
     aprs_parser = APRSParser()
@@ -1158,6 +1168,7 @@ async def shutdown_event():
     await stop_gateway_decoder()
     await fm_radio_stop()
     logger.info("[OK] Gateway decoders stopped")
+    await beast_output.stop()
     if adsb_history:
         async with adsb_history.lock:
             await asyncio.to_thread(adsb_history.flush)

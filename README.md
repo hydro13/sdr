@@ -127,6 +127,8 @@ To track aircraft directly from the HackRF, open the ADS-B dashboard and choose 
 
 Outlined aircraft on the map were not received by your HackRF but by others: they come from [adsb.fi](https://adsb.fi), a community network. Switch them off with **Aircraft from adsb.fi** in the same menu. They never count in your list, history, range or statistics. The server asks adsb.fi at most once every 5 seconds for all browsers together, for the area around a fixed public point (`CENTER` in `network_aircraft.py`, Brussels Airport); your antenna position is not sent. adsb.fi allows this data for [personal, non-commercial use](https://github.com/adsbfi/opendata#terms) only.
 
+While receiving, the server offers the messages in Beast format on `127.0.0.1:30005`, for programs such as readsb and tar1090. Set `SDR_BEAST_PORT` to change the port (0 switches it off) and `SDR_BEAST_HOST` to let other computers connect. To share what you receive with adsb.fi or adsb.lol, also from Windows, see [beast-feeder](beast-feeder/README.md). Nothing is shared unless you start that.
+
 Flights, range and statistics received from the HackRF are kept in `claude-sdr-control/data/sdr.db`, flights for one year.
 
 ### 7. Optional: Start Serial Gateway (for PortaPack serial console)
@@ -235,6 +237,7 @@ sdr/
 ├── LICENSE                            # MIT License
 ├── screenshots/                       # Dashboard screenshots
 │
+├── beast-feeder/                      # Shares received aircraft messages, stands alone
 ├── serial-gateway/                    # PortaPack Serial Gateway (port 5052)
 │   └── gateway_service.py
 │
@@ -253,6 +256,7 @@ sdr/
     │   ├── adsb_api.py                # HTTP API of the aircraft page
     │   ├── aircraft_registry.py       # Type, registration and airline per aircraft
     │   ├── network_aircraft.py        # Aircraft received by others, from adsb.fi
+    │   ├── beast_output.py            # Received messages for other programs (port 30005)
     │   ├── decoders/                  # IQ signal decoders (7 decoders)
     │   │   ├── base.py                # Base decoder (Gateway WebSocket client)
     │   │   ├── adsb_decoder.py        # 1090 MHz Mode-S demodulation
