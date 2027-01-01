@@ -1,3 +1,4 @@
 duckdb
+numpy
 orjson
 pyarrow
