@@ -33,6 +33,9 @@ const COLORS = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#9887ef'
 const SOURCE_COLORS = ['#338ced', '#e76624'];
 const SOURCE_NAMES = ['My antenna', 'Other receivers'];
 const KINDS = ['arrival', 'departure'];
+const KIND_COLORS = ['#338ced', '#e76624', '#a3a8af'];
+const KIND_NAMES = ['Arrival', 'Departure', 'Passing by'];
+const COLORINGS = ['runway', 'height', 'source', 'kind'];     // numbers as in the shader
 
 const DEFAULTS = {
     period: 'today', arrivals: true, departures: true, holds: true, hidden: [], color: 'runway',
@@ -84,7 +87,8 @@ const uniforms = {
     ceiling: { value: 0 }, strength: { value: 1 }, chosen: { value: -1 }, colorBy: { value: 0 },
     kinds: { value: [1, 1, 1] }, runways: { value: RUNWAYS.map(() => 1) },
     colors: { value: COLORS.map(color => new THREE.Color().setStyle(color, THREE.LinearSRGBColorSpace)) },
-    sources: { value: SOURCE_COLORS.map(color => new THREE.Color().setStyle(color, THREE.LinearSRGBColorSpace)) }
+    sources: { value: SOURCE_COLORS.map(color => new THREE.Color().setStyle(color, THREE.LinearSRGBColorSpace)) },
+    kindColors: { value: KIND_COLORS.map(color => new THREE.Color().setStyle(color, THREE.LinearSRGBColorSpace)) }
 };
 
 function lineMaterial(shadow) {
@@ -93,7 +97,7 @@ function lineMaterial(shadow) {
         vertexShader: `
             uniform vec2 size; uniform float stretch, now, trail, ceiling, strength, chosen, shadow;
             uniform int colorBy; uniform float kinds[3], runways[${RUNWAYS.length}];
-            uniform vec3 colors[${COLORS.length}], sources[2];
+            uniform vec3 colors[${COLORS.length}], sources[2], kindColors[3];
             attribute vec3 from, to; attribute vec2 times; attribute vec4 kind; attribute float flight;
             varying vec3 light; varying float side, wide;
 
@@ -131,7 +135,8 @@ function lineMaterial(shadow) {
                 side = position.y * (wide + 1.);
 
                 vec3 color = colorBy == 1 ? byHeight(mix(from.y, end.y, position.x))
-                    : colorBy == 2 ? sources[int(kind.z + .5)] : colors[runway];
+                    : colorBy == 2 ? sources[int(kind.z + .5)]
+                    : colorBy == 3 ? kindColors[type] : colors[runway];
                 float power = strength * (hold ? 1.8 : 1.) + fresh * .9;
                 if (chosen >= 0.) power = picked ? 3. : power * .25;
                 light = color * power * (shadow > .5 ? .22 : 1.);
@@ -595,7 +600,7 @@ function applySettings() {
     uniforms.ceiling.value = settings.ceiling >= 25000 ? 1e6 : settings.ceiling * FOOT;
     uniforms.kinds.value = [settings.arrivals, settings.departures, settings.holds].map(Number);
     uniforms.runways.value = RUNWAYS.map(name => Number(!settings.hidden.includes(name)));
-    uniforms.colorBy.value = ['runway', 'height', 'source'].indexOf(settings.color);
+    uniforms.colorBy.value = COLORINGS.indexOf(settings.color);
     // One flight must be visible, and a thousand must still show which route is busier
     uniforms.strength.value = Math.min(0.9, 3 / Math.sqrt(Math.max(flights.length, 1))) * 2 ** settings.brightness;
     showLegend();
@@ -635,10 +640,12 @@ function showLegend() {
         };
         return button;
     }));
+    const swatches = (names, colors) => names.map((name, i) =>
+        h('span', {}, h('i', { className: 'swatch', style: { background: colors[i] } }), name));
     const legend = {
         runway: () => [],
-        source: () => SOURCE_NAMES.map((name, i) =>
-            h('span', {}, h('i', { className: 'swatch', style: { background: SOURCE_COLORS[i] } }), name)),
+        source: () => swatches(SOURCE_NAMES, SOURCE_COLORS),
+        kind: () => swatches(KIND_NAMES.slice(0, flights.some(each => each.type === 2) ? 3 : 2), KIND_COLORS),
         height: () => [
             h('div', { className: 'bar', style: { background: `linear-gradient(90deg, ${Array.from({ length: 11 }, (_, i) => {
                 const feet = i * 2500;
