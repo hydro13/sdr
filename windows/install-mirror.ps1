@@ -3,7 +3,8 @@
 #
 #   -Target FOLDER  existing folder on the disk for the archive
 #   -First DAY      oldest day to copy, as YYYY-MM-DD
-#   -Parquet        also turn every day into Parquet files that can be searched (log: parquet.log)
+#   -Parquet        also turn every day into Parquet files that can be searched, and work out
+#                   the flights in them (logs: parquet.log and flights.log)
 #   -Remove         do not do this any more; what was copied stays
 
 param([string]$Target, [string]$First, [switch]$Parquet, [switch]$Remove)
@@ -15,7 +16,7 @@ if (-not $Remove) {
     if (-not $First -or -not $Target -or -not (Test-Path $Target)) { throw 'Give an existing folder with -Target, and a day with -First.' }
     if (-not (Test-Path $python)) { throw "Python environment not found: $python" }
 }
-foreach ($name in 'SDR mirror', 'SDR parquet') {
+foreach ($name in 'SDR mirror', 'SDR parquet', 'SDR flights') {
     if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) {
         Stop-ScheduledTask -TaskName $name
         Unregister-ScheduledTask -TaskName $name -Confirm:$false
@@ -32,7 +33,10 @@ $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoi
     -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan)
 $logs = '..\claude-sdr-control\logs'
 $tasks = [ordered]@{ 'SDR mirror' = "mirror_adsblol.py `"$Target`" $First --log $logs\mirror.log" }
-if ($Parquet) { $tasks['SDR parquet'] = "convert_parquet.py `"$Target`" --log $logs\parquet.log" }
+if ($Parquet) {
+    $tasks['SDR parquet'] = "convert_parquet.py `"$Target`" --log $logs\parquet.log"
+    $tasks['SDR flights'] = "find_flights.py `"$Target`" --log $logs\flights.log"
+}
 foreach ($name in $tasks.Keys) {
     $action = New-ScheduledTaskAction -Execute $python -Argument $tasks[$name] `
         -WorkingDirectory (Join-Path $root 'adsblol-mirror')

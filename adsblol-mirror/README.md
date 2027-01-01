@@ -30,7 +30,9 @@ python convert_parquet.py E:/adsblol
 - `parquet/positions/2026-12-30.parquet`: every position (about 95 million per day), sorted by aircraft and time.
 - `parquet/aircraft/2026-12-30.parquet`: registration, type and owner of the aircraft seen that day.
 
-About 0.8 GB and 7 minutes per day with 4 processes. Days that are done are skipped. `install-mirror.ps1 -Parquet` does this for every new day too. The columns are described at the top of `convert_parquet.py`.
+`find_flights.py E:/adsblol` then makes `parquet/flights/2026-12-30.parquet`: one row per flight that started that day, with callsign, departure and arrival airport, times and highest altitude, also across midnight. An airport is null when nobody received the aircraft there. `departure_ground` and `arrival_ground` are true when it was seen on the ground; otherwise it was low near that airport. `longest_gap` is the longest time in seconds without positions. It works out a day in about 20 seconds, once the days before and after it are there.
+
+About 0.8 GB and 7 minutes per day with 4 processes. Days that are done are skipped. `install-mirror.ps1 -Parquet` does all this for every new day too. The columns are described at the top of `convert_parquet.py`.
 
 Nothing has to run to use them. With [DuckDB](https://duckdb.org), from any language:
 
