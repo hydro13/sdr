@@ -51,6 +51,7 @@ PRESSURE_MAX_ALTITUDE = 3500  # ft; higher up crews switch to standard pressure
 
 HOLD_TURN = 330               # degrees that count as a full circle
 HOLD_MIN_ALTITUDE = 4000      # ft; lower circles are mostly training, police and sightseeing
+HOLD_MIN_SPEED = 140          # kt, middle value in a circle; light aircraft circle higher up too
 HOLD_MAX_SPREAD = 1200        # ft within one circle
 HOLD_MAX_SECONDS = 480        # per circle
 HOLD_MAX_KM = 12              # between start and end of one circle
@@ -177,7 +178,8 @@ def find_holds(points: List[list]) -> List[list]:
         circle = run[start:]
         altitudes = [each[ALTITUDE] for each in circle]
         (x1, y1), (x2, y2) = (to_km(each[LAT], each[LON]) for each in (circle[0], circle[-1]))
-        if max(altitudes) - min(altitudes) > HOLD_MAX_SPREAD or math.hypot(x2 - x1, y2 - y1) > HOLD_MAX_KM:
+        if (statistics.median(each[SPEED] or 0 for each in circle) < HOLD_MIN_SPEED
+                or max(altitudes) - min(altitudes) > HOLD_MAX_SPREAD or math.hypot(x2 - x1, y2 - y1) > HOLD_MAX_KM):
             continue
         if holds and circle[0][TIME] - holds[-1][1] < 120:
             holds[-1][1] = circle[-1][TIME]

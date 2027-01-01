@@ -80,6 +80,8 @@ def test_holding_pattern():
     # Turning to the runway is no circle, and neither is a circle in a steep descent
     assert not find_holds(fly(-40, 0, 50, 9000, [(60, 0, 0), (80, 3, 0), (60, 0, 0), (30, -3, 0)]))
     assert not find_holds(fly(-40, 0, 50, 15000, [(150, 3, -30)]))
+    # Nor is a light aircraft that flies circles for fun
+    assert not find_holds([[*each[:4], 70, each[5]] for each in fly(-40, -40, 50, 9000, lap)])
     # Nor is anything that was not received
     track = fly(-40, -40, 50, 9000, lap)
     assert not find_holds(track[:20] + track[32:])
