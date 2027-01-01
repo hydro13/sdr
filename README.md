@@ -131,6 +131,23 @@ While receiving, the server offers the messages in Beast format on `127.0.0.1:30
 
 Flights, range and statistics received from the HackRF are kept in `claude-sdr-control/data/sdr.db`, flights for one year.
 
+#### Run unattended
+
+`station.py` keeps aircraft reception going without anyone watching: it starts the web server, the gateway and the decoder, and starts them again when one stops or when the HackRF sends nothing any more. If a PortaPack comes back in its own menu, for example after losing power, it is switched to HackRF mode over USB. The log is `claude-sdr-control/logs/station.log`.
+
+Settings in `.env`, both optional:
+
+- `SDR_HOSTS`: addresses for the web page, such as `127.0.0.1,192.168.1.50`. The page has no password, so only use addresses on a network you trust.
+- `SDR_SHARE_WITH`: networks to share with, such as `adsb.fi,adsb.lol`. Read [what you share](beast-feeder/README.md#what-you-share) first.
+
+On Windows, this starts it now and with every start of Windows, also when nobody signs in. Use PowerShell as administrator; without those rights it starts when you sign in. Add `-Remove` to undo it.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File windows\install-station.ps1
+```
+
+Windows does not go to sleep by itself while this runs, but closing the lid may still do that.
+
 ### 7. Optional: Start Serial Gateway (for PortaPack serial console)
 ```bash
 cd serial-gateway/
@@ -243,6 +260,7 @@ sdr/
 │
 └── claude-sdr-control/                # Main project
     ├── sdr_web_server.py              # FastAPI server (port 5051)
+    ├── station.py                     # Keeps reception running unattended
     ├── sdr_web_server.db              # SQLAlchemy config database
     │
     ├── sdr-gateway/src/               # HackRF IQ Gateway (port 5053)

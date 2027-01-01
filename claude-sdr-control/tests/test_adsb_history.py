@@ -117,6 +117,16 @@ def test_flight_continues_after_a_restart(make_history):
     assert flight['points'] == 6
 
 
+def test_aircraft_without_position_after_a_restart(make_history):
+    history, aircraft = make_history(), klm()
+    for i in range(5):
+        fly(history, aircraft, *AIRPORT, altitude=3000)
+    history.flush()
+    history = make_history()
+    history.observe([klm(altitude=3000, frames_received=5)], 0, 0, True)
+    assert history.active['4840D6'].messages > 5
+
+
 def test_noise_is_not_stored(make_history):
     history = make_history()
     fly(history, klm(), 51, 4)

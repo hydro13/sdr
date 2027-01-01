@@ -32,6 +32,7 @@ import logging
 import os
 import queue
 import sys
+import time
 from pathlib import Path
 import numpy as np
 from typing import Optional, Dict, Any
@@ -110,6 +111,8 @@ class HackRFBackend:
 
     STREAM_BUFFER_SECONDS = 1.0   # unread samples kept before the oldest are dropped
     STREAM_TIMEOUT = 3.0          # s without samples before the device counts as lost
+    FIRST_SAMPLES_TIMEOUT = 1.0   # s for the first ones, normally there within 0.1 s
+    START_ATTEMPTS = 3
 
     def __init__(self):
         """Initialize HackRF backend (does not connect yet)"""
@@ -125,6 +128,8 @@ class HackRFBackend:
         # Continuous reception, see start_stream()
         self._stream_queue = None
         self._stream_rest = bytearray()
+        self._stream_callback = None
+        self._stream_begun = False
         self.stream_bytes_dropped = 0
 
         # Device info
@@ -432,6 +437,8 @@ class HackRFBackend:
 
         self._stream_queue = pending
         self._stream_rest = bytearray()
+        self._stream_callback = on_samples
+        self._stream_begun = False
         self.stream_bytes_dropped = 0
         self.device.sample_count_limit = 0      # no limit
         try:
@@ -449,8 +456,32 @@ class HackRFBackend:
         """
         if self._stream_queue is None:
             raise HackRFError("Not streaming. Call start_stream() first.")
-        return await asyncio.get_running_loop().run_in_executor(
-            None, self._collect, 2 * num_samples)
+        loop = asyncio.get_running_loop()
+        if not self._stream_begun:
+            await loop.run_in_executor(None, self._await_first_samples)
+            self._stream_begun = True
+        return await loop.run_in_executor(None, self._collect, 2 * num_samples)
+
+    def _await_first_samples(self):
+        """
+        Switch reception off and on again when nothing comes in.
+
+        When an earlier program was ended while it received, the HackRF often
+        stays silent the first time it is started after that.
+        """
+        for attempt in range(1, self.START_ATTEMPTS + 1):
+            deadline = time.monotonic() + self.FIRST_SAMPLES_TIMEOUT
+            while time.monotonic() < deadline:
+                if not self._stream_queue.empty():
+                    return
+                time.sleep(0.01)
+            if attempt < self.START_ATTEMPTS:
+                logger.warning("No samples after starting, trying again")
+                try:
+                    self.device.stop_rx()
+                    self.device.start_rx(self._stream_callback)
+                except Exception as e:
+                    raise HackRFError(f"Start streaming failed: {e}")
 
     def _collect(self, num_bytes: int) -> bytes:
         rest = self._stream_rest
