@@ -86,7 +86,11 @@ def find_files(day: date, opener: Callable = open_url) -> List[dict]:
     """Name, size, url and checksum of the files of a day."""
     found = []
     for server in SERVERS:
-        assets = get_release(RELEASES.format(year=day.year, day=day.strftime('%Y.%m.%d'), server=server), opener)
+        # The last day of a year is published in the next one
+        assets = None
+        for year in sorted({day.year, (day + timedelta(days=1)).year}, reverse=True):
+            assets = assets or get_release(
+                RELEASES.format(year=year, day=day.strftime('%Y.%m.%d'), server=server), opener)
         if assets:
             found.append(sorted(({
                 'name': Path(asset['name']).name, 'size': asset['size'], 'url': asset['browser_download_url'],

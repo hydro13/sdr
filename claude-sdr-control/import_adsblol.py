@@ -132,8 +132,10 @@ def find_copy(copy: Path, day: date) -> Optional[RemoteFile]:
 def find_release(day: date) -> List[Tuple[str, int]]:
     """Files of a day; the second server is the spare for when the first was down."""
     found = []
-    for server in ('prod', 'staging'):
-        url = RELEASES.format(year=day.year, day=day.strftime('%Y.%m.%d'), server=server)
+    # The last day of a year is published in the next one
+    years = sorted({day.year, (day + timedelta(days=1)).year}, reverse=True)
+    for server, year in ((server, year) for server in ('prod', 'staging') for year in years):
+        url = RELEASES.format(year=year, day=day.strftime('%Y.%m.%d'), server=server)
         try:
             with urllib.request.urlopen(urllib.request.Request(url, headers=HEADERS), timeout=30) as response:
                 assets = json.load(response)['assets']
