@@ -1,6 +1,7 @@
 // The routes as a photo with a long exposure at night, as a picture or as a
 // time-lapse. Flights, sky, land and weather are real; lamps of aircraft, the
-// shapes of clouds and the lamps along roads are simulated.
+// shapes of clouds and the lamps along roads are simulated. How the lamps of an
+// aircraft flash and where they are depends on its type.
 //
 // Everything that gives light is added up in a picture with a large range, and
 // then developed like a photo. A lamp leaves more light where it moves slowly,
@@ -17,6 +18,7 @@ import * as sky from './night-sky.js';
 const $ = id => document.getElementById(id);
 const FOOT = 0.0003048;
 const HOUR = 3600;
+const NEAR_GROUND = 0.03;            // km
 const WEATHER_STEP = 600;
 const LOADING_WEATHER = 'Loading the weather…';
 const MOON_STEPS = 400;
@@ -133,42 +135,73 @@ const ADDED = {
     blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor
 };
 
+// Lamps of one aircraft: on the body, at both wing tips and at the tail. From far
+// away they are one line, and only the first is drawn.
+const LAMPS_EACH = 4;
+
 const TRACKS = {
     vertexShader: `${COMMON} ${LINE}
-        uniform float fade, lens;
-        attribute vec3 a, b, va, vb; attribute vec2 times; attribute vec3 lamp;     // moments of both flashes, and size
-        flat varying vec3 lightA, lightB, flash; flat varying vec2 moments, depths, phases; flat varying float rate;
+        uniform float fade, lens; uniform sampler2D types;
+        attribute vec3 a, b, va, vb; attribute vec2 times, banks; attribute vec3 lamp;    // moments of both flashes, and type
+        flat varying vec3 lightA, lightB; flat varying vec2 moments, depths, powers; flat varying vec4 rhythm; flat varying float rate, twice;
 
         vec3 place(vec3 p) { vec2 d = p.xz - eye.xz; p.y -= dot(d, d) / (2. * EARTH); return p; }
-        /** Steady lamps, as seen from the camera. */
-        vec3 lamps(vec3 p, vec3 v) {
-            vec3 to = normalize(eye - p);
-            float ahead = dot(v, to), side = dot(vec3(-v.z, 0., v.x), to), front = max(ahead, 0.);
-            float low = 1. / (1. + exp((p.y - 3.05) / .12));        // landing lamps are on below 10,000 ft
-            vec3 light = vec3(1., .80, .56) * (lamp.z * low * (.16 + 1.1 * front * front + 9. * pow(front, 30.)) + .1);
-            if (side < 0.) light += .16 * vec3(1., .13, .06);
-            else if (ahead > -.34) light += .16 * vec3(.15, 1., .45);
-            return light;
-        }
+        vec3 rightOf(vec3 v, float bank) { return normalize(vec3(-v.z, 0., v.x) + 1e-9) * cos(bank) - vec3(0., sin(bank), 0.); }
         void main() {
             gl_Position = vec4(2., 2., 2., 1.);
+            int which = gl_InstanceID % ${LAMPS_EACH}, row = int(lamp.z + .5);
             float t0 = max(times.x, open), t1 = min(times.y, close);
             if (t1 <= t0) return;
+            vec4 size1 = texelFetch(types, ivec2(0, row), 0), flashing = texelFetch(types, ivec2(1, row), 0);
+            vec4 kind = texelFetch(types, ivec2(2, row), 0);
             vec2 part = (vec2(t0, t1) - times.x) / (times.y - times.x);
             vec3 p = place(mix(a, b, part.x)), q = place(mix(a, b, part.y));
             vec3 v = normalize(mix(va, vb, part.x)), w = normalize(mix(va, vb, part.y));
+            vec3 middle = (p + q) * .5 - eye;
+            float far = length(middle), time = (t0 + t1) * .5;
+            // Width of the aircraft in the picture
+            bool apart = max(size1.x * 2., size1.y * .5) / max(far, .01) * projectionMatrix[1][1] * size.y * .5 > 1.;
+            if (which > 0 && !apart) return;
+            if (apart) {
+                float reach = kind.w > .5 ? .0012 : size1.x, back = kind.w > .5 || which == 3 ? size1.y * .5 : size1.y * .08;
+                float beside = which == 1 ? -reach : which == 2 ? reach : 0.;
+                float over = which == 3 ? size1.z * .35 : 0.;
+                if (which > 0) {
+                    p += rightOf(v, mix(banks.x, banks.y, part.x)) * beside - v * back + vec3(0., over, 0.);
+                    q += rightOf(w, mix(banks.x, banks.y, part.y)) * beside - w * back + vec3(0., over, 0.);
+                }
+            }
             vec4 from = projectionMatrix * viewMatrix * vec4(p, 1.), to = projectionMatrix * viewMatrix * vec4(q, 1.);
             const float near = .02;
             if (from.w < near || to.w < near) return;
-            vec3 middle = (p + q) * .5 - eye;
-            float far = length(middle), time = (t0 + t1) * .5;
             float power = lens * 648. / max(far * far, .01) * clearness(eye.y, eye.y + middle.y, far, time)
                 * through(middle / far, far, time);
             if (fade > 0.) power *= exp((time - close) / fade);
             if (power * 12. < .002) return;
-            moments = vec2(t0, t1); depths = vec2(from.w, to.w); phases = lamp.xy;
-            lightA = lamps(p, v) * power; lightB = lamps(q, w) * power;
-            flash = vec3(power * .135, power * .12, 0.);
+            moments = vec2(t0, t1); depths = vec2(from.w, to.w);
+            vec3 toEye = -middle / far;
+            vec3 warm = mix(vec3(1., .80, .56), vec3(.90, .95, 1.), kind.z);
+            lightA = lightB = vec3(0.);
+            bool all = !apart;
+            for (int end = 0; end < 2; end++) {
+                vec3 along = end == 0 ? v : w, spot = end == 0 ? p : q, to1 = normalize(eye - spot), light = vec3(0.);
+                float ahead = dot(along, to1), side = dot(vec3(-along.z, 0., along.x), to1), front = max(ahead, 0.);
+                float low = 1. / (1. + exp((spot.y - 3.05) / .12));        // landing lamps are on below 10,000 ft
+                if (which == 0) light += warm * (kind.x * low * (.16 + 1.1 * front * front + 9. * pow(front, 30.)) + .1 * kind.y);
+                // Red is seen from the left and green from the right, up to 110 degrees from ahead; behind that white
+                if (ahead > -.34) {
+                    if ((all || which == 1) && side < 0.) light += .16 * kind.y * vec3(1., .13, .06);
+                    if ((all || which == 2) && side >= 0.) light += .16 * kind.y * vec3(.15, 1., .45);
+                } else if (all || which == 3) light += .12 * kind.y * vec3(1., .9, .75);
+                if (end == 0) lightA = light * power; else lightB = light * power;
+            }
+            // The wing tips flash to the front and the sides, the tail to the back
+            float behind = flashing.w * (1. - smoothstep(-.6, -.4, dot(normalize(v + w), toEye)));
+            float strobe = all ? 1. : which == 3 ? behind : which > 0 ? (1. - behind) * .5 : 0.;
+            powers = power * vec2(.135 * flashing.y * strobe, which == 0 ? .12 * flashing.z : 0.);
+            twice = size1.w > 1.5 && (which == 1 || which == 2 || behind < .5) ? 1. : 0.;
+            bool together = texelFetch(types, ivec2(3, row), 0).x > .5;
+            rhythm = vec4(flashing.x, lamp.x, together ? flashing.x : flashing.x * .93, together ? lamp.x - .5 : lamp.y);
             vec2 spot = stroke(from, to);
             rate = run / (t1 - t0);
             // Measured a little closer, because heights of the land are not that precise
@@ -177,7 +210,7 @@ const TRACKS = {
             gl_Position = vec4(spot, clamp((-projectionMatrix[2][2] * bias + projectionMatrix[3][2]) / bias, -1., 1.), 1.);
         }`,
     fragmentShader: `${COMMON} ${BLUR}
-        flat varying vec3 lightA, lightB, flash; flat varying vec2 moments, depths, phases; flat varying float rate, run;
+        flat varying vec3 lightA, lightB; flat varying vec2 moments, depths, powers; flat varying vec4 rhythm; flat varying float rate, run, twice;
         varying vec2 at;
         /** Flashes as dots, or as an even line when they are too close together to see. */
         float dots(float time, float period, float phase) {
@@ -191,11 +224,33 @@ const TRACKS = {
             // A lamp that does not seem to move leaves all its light in one place
             vec3 light = run > .02 ? mix(lightA, lightB, part) * shown / rate
                 : mix(lightA, lightB, .5) * (moments.y - moments.x) * bell(at.x) * bell(at.y);
-            if (run > .02) light += shown * (flash.x * vec3(.8, .9, 1.) * dots(time, 1.2, phases.x)
-                + flash.y * vec3(1., .13, .06) * dots(time, 1.05, phases.y));
+            if (run > .02) {
+                // A double flash has its light in two parts, .11 s after each other
+                float white = powers.x <= 0. ? 0. : twice > .5
+                    ? .5 * (dots(time, rhythm.x, rhythm.y) + dots(time - .11, rhythm.x, rhythm.y)) : dots(time, rhythm.x, rhythm.y);
+                float red = powers.y <= 0. ? 0. : dots(time, rhythm.z, rhythm.w);
+                light += shown * (powers.x * white * vec3(.8, .9, 1.) + powers.y * red * vec3(1., .13, .06));
+            }
             gl_FragColor = vec4(min(light, 60.), 1.);
         }`, ...ADDED
 };
+
+/** Lamps per type as a texture with a row for each. */
+function typesTexture(profiles) {
+    const data = new Float32Array(Math.max(1, profiles.length) * 16);
+    profiles.forEach((each, i) => data.set([
+        each.span / 2000, each.length / 1000, each.height / 1000, each.flashes,
+        each.period, each.strobe, each.beacon, each.tail,
+        each.landing, each.steady, Number(each.led), Number(each.rotor),
+        Number(each.together), 0, 0, 0], 16 * i));
+    const texture = new THREE.DataTexture(data, 4, Math.max(1, profiles.length), THREE.RGBAFormat, THREE.FloatType);
+    texture.needsUpdate = true;
+    return texture;
+}
+
+// Until the types are known, and for aircraft without a type
+const SOME_AIRCRAFT = { span: 30, length: 30, height: 10, flashes: 1, period: 1.2, strobe: 1, beacon: 1, tail: 1,
+    landing: 1, steady: 1, led: false, rotor: false, together: false };
 
 const STARS = {
     vertexShader: `${COMMON} ${LINE}
@@ -424,7 +479,7 @@ function describeWeather(report) {
 // --- Flights ---------------------------------------------------------------
 
 /** Smooth paths through the received points, in short pieces. */
-function buildTracks(segments, shown, from, until, land) {
+function buildTracks(segments, shown, from, until, land, typeOf) {
     const pieces = [], { count, since } = segments;
     const random = dice(1);
     for (let first = 0; first < count;) {
@@ -439,7 +494,7 @@ function buildTracks(segments, shown, from, until, land) {
         }
         const wanted = shown(segments.kind[4 * first], segments.kind[4 * first + 1], segments.kind[4 * first + 3]);
         const path = points.filter((each, i) => !i || each[0] > points[i - 1][0]);
-        const lamp = [random(), random(), 0.6 + 0.9 * random()];
+        const lamp = [random(), random(), typeOf(segments.flight[first])];
         if (wanted && path.length > 1 && path.at(-1)[0] > from && path[0][0] < until) addPath(pieces, path, lamp, from, land);
         first = last + 1;
     }
@@ -447,7 +502,12 @@ function buildTracks(segments, shown, from, until, land) {
 }
 
 function addPath(pieces, path, lamp, origin, land) {
-    path.forEach(each => { each[2] = Math.max(each[2], land(each[1], each[3]) + 0.004); });
+    path.forEach(each => {
+        // Heights are sent in steps of 25 ft and the pressure is not exact: on the runway that is some 20 m
+        const ground = land(each[1], each[3]), above = Math.max(0, each[2] - ground);
+        const close = above < NEAR_GROUND && Math.hypot(each[1], each[3]) < 5;
+        each[2] = ground + Math.max(0.004, close ? above ** 3 / NEAR_GROUND ** 2 : above);
+    });
     const slope = path.map((_, i) => {
         const between = (a, b, k) => (b[k] - a[k]) / (b[0] - a[0]);
         if (!i || i === path.length - 1) return [1, 2, 3].map(k => between(path[Math.max(i - 1, 0)], path[Math.max(i, 1)], k));
@@ -455,6 +515,7 @@ function addPath(pieces, path, lamp, origin, land) {
         // The nearest point counts most
         return [1, 2, 3].map(k => ((b[0] - p[0]) * between(a, p, k) + (p[0] - a[0]) * between(p, b, k)) / (b[0] - a[0]));
     });
+    const marks = [];
     for (let i = 0; i + 1 < path.length; i++) {
         const [p, q] = [path[i], path[i + 1]], length = q[0] - p[0];
         const turn = Math.abs(Math.atan2(slope[i][0] * slope[i + 1][2] - slope[i][2] * slope[i + 1][0],
@@ -470,17 +531,34 @@ function addPath(pieces, path, lamp, origin, land) {
             return [1, 2, 3].map(k => (6 * u2 - 6 * u) * (p[k] - q[k]) / length + (3 * u2 - 4 * u + 1) * slope[i][k - 1]
                 + (3 * u2 - 2 * u) * slope[i + 1][k - 1] + 1e-9);
         };
-        let [before, moving] = [at(0), speed(0)];
-        for (let n = 1; n <= steps; n++) {
-            const u = n / steps, [after, then] = [at(u), speed(u)];
-            pieces.push(...before, ...after, ...moving, ...then, p[0] + length * (n - 1) / steps - origin, p[0] + length * u - origin, ...lamp);
-            [before, moving] = [after, then];
+        for (let n = i ? 1 : 0; n <= steps; n++) {
+            const u = n / steps;
+            marks.push({ time: p[0] + length * u - origin, at: at(u), moving: speed(u) });
         }
+    }
+    const banks = bankAngles(marks);
+    for (let i = 1; i < marks.length; i++) {
+        const [p, q] = [marks[i - 1], marks[i]];
+        pieces.push(...p.at, ...q.at, ...p.moving, ...q.moving, p.time, q.time, ...lamp, banks[i - 1], banks[i]);
     }
 }
 
-const PIECE = [['a', 3], ['b', 3], ['va', 3], ['vb', 3], ['times', 2], ['lamp', 3]];
-const PIECE_SIZE = 17;
+/** How far the wings lean in a turn, in radians and to the right; from the speed and the turn. */
+function bankAngles(marks) {
+    const lean = marks.map((each, i) => {
+        const [a, b] = [marks[Math.max(i - 1, 0)], marks[Math.min(i + 1, marks.length - 1)]];
+        const turn = Math.atan2(a.moving[0] * b.moving[2] - a.moving[2] * b.moving[0], a.moving[0] * b.moving[0] + a.moving[2] * b.moving[2]);
+        const speed = Math.hypot(each.moving[0], each.moving[2]);       // km/s
+        return Math.min(0.6, Math.max(-0.6, Math.atan(speed * turn / Math.max(b.time - a.time, 0.5) / 0.00981)));
+    });
+    return lean.map((_, i) => {
+        const near = lean.slice(Math.max(0, i - 2), i + 3);
+        return near.reduce((sum, each) => sum + each, 0) / near.length;
+    });
+}
+
+const PIECE = [['a', 3], ['b', 3], ['va', 3], ['vb', 3], ['times', 2], ['lamp', 3], ['banks', 2]];
+const PIECE_SIZE = 19;
 
 // --- The camera ------------------------------------------------------------
 
@@ -512,7 +590,8 @@ export class Night {
             eye: new THREE.Vector3(), sunAt: new THREE.Vector3(0, -1, 0), moonAt: new THREE.Vector3(0, -1, 0), moonlight: 0,
             clouds: 0, haze: 0, townlight: 0, close: 0, open: 0, glow: Array(16).fill(0), weather: weatherTexture([], 0, 0),
             weatherTimes: new THREE.Vector2(0, WEATHER_STEP), weatherCount: 2, size: new THREE.Vector2(), lens: 1, fade: 0,
-            turned: 0, latitude: 0, steps: 1, arc: new THREE.Vector2(), radius: 0.26
+            turned: 0, latitude: 0, types: typesTexture([SOME_AIRCRAFT]),
+            steps: 1, arc: new THREE.Vector2(), radius: 0.26
         };
         this.uniforms = Object.fromEntries(Object.entries(shared).map(([name, value]) => [name, { value }]));
         const mesh = (settings, geometry) => {
@@ -544,6 +623,8 @@ export class Night {
         this.develop = pass(DEVELOP, { from: null, near: null, wide: null, gain: 1, glowing: 1, seed: 0, grains: new THREE.Vector2() });
         this.targets = null;
         this.reports = [];
+        this.types = {};                                // icao -> type
+        this.typeRows = new Map();                      // type -> row in the texture
         this.tracksFor = '';
         this.bind();
     }
@@ -597,6 +678,32 @@ export class Night {
         })();
     }
 
+    /** Which lamps the aircraft have, by their type. */
+    async loadTypes(segments) {
+        const flying = [...new Set(segments.flight.subarray(0, segments.count))].map(this.host.icao);
+        const unknown = [...new Set(flying)].filter(icao => !(icao in this.types));
+        if (!unknown.length) return;
+        this.typesLoading = true;
+        try {
+            const response = await fetch('/api/adsb/lights', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ icao: unknown }) });
+            if (!response.ok) throw new Error(response.status);
+            const { types, profiles } = await response.json();
+            Object.assign(this.types, types);
+            this.profiles = { ...this.profiles, ...profiles };
+            const known = Object.keys(this.profiles);
+            this.typeRows = new Map(known.map((type, i) => [type, i + 1]));
+            this.uniforms.types.value.dispose();
+            this.uniforms.types.value = typesTexture([SOME_AIRCRAFT, ...known.map(type => this.profiles[type])]);
+            this.tracksFor = '';
+        } catch (error) {
+            console.error(error);           // all aircraft then have the same lamps
+        } finally {
+            this.typesLoading = false;
+            this.host.draw();
+        }
+    }
+
     /** Flights and weather around the time the shutter is open. */
     prepare(open, close) {
         const segments = this.host.segments();
@@ -604,18 +711,20 @@ export class Night {
         const covered = this.origin <= open && this.until >= close;
         const key = `${filter} ${this.settings.land}`;
         if (covered && this.segments === segments && this.tracksFor === key) return;
+        if (this.segments !== segments) this.loadTypes(segments);
         this.segments = segments;
         this.tracksFor = key;
         this.origin = open - 2 * HOUR;
         this.until = close + 4 * HOUR;
         this.loadWeather(this.origin, this.until);
-        const pieces = new Float32Array(buildTracks(segments, this.host.shown, this.origin, this.until, (x, z) => this.land.height(x, z)));
-        const geometry = QUAD(), buffer = new THREE.InstancedInterleavedBuffer(pieces.length ? pieces : new Float32Array(PIECE_SIZE), PIECE_SIZE);
+        const pieces = new Float32Array(buildTracks(segments, this.host.shown, this.origin, this.until, (x, z) => this.land.height(x, z),
+            flight => this.typeRows.get(this.types[this.host.icao(flight)]) ?? 0));
+        const geometry = QUAD(), buffer = new THREE.InstancedInterleavedBuffer(pieces.length ? pieces : new Float32Array(PIECE_SIZE), PIECE_SIZE, LAMPS_EACH);
         PIECE.reduce((offset, [name, size]) => {
             geometry.setAttribute(name, new THREE.InterleavedBufferAttribute(buffer, size, offset));
             return offset + size;
         }, 0);
-        geometry.instanceCount = pieces.length / PIECE_SIZE;
+        geometry.instanceCount = pieces.length / PIECE_SIZE * LAMPS_EACH;
         this.tracks.geometry.dispose();
         this.tracks.geometry = geometry;
         this.tracks.visible = geometry.instanceCount > 0;
@@ -844,7 +953,7 @@ export class Night {
             this.land.update(view.position.x, view.position.z, this.settings.land, this.settings.lamps);
             this.prepare(open, close);
             const waiting = (this.settings.clouds || this.settings.haze) && this.weatherProblem === LOADING_WEATHER && i < 250;
-            if (!this.land.busy && !waiting) return;
+            if (!this.land.busy && !waiting && !this.typesLoading) return;
             await new Promise(done => setTimeout(done, 100));
         }
     }

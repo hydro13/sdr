@@ -146,6 +146,8 @@ It uses what your receiver recorded, and fills the gaps with what others receive
 
 Flights, sky, land, roads and weather are real; the lamps of aircraft and roads and the shapes of clouds are simulated. The browser gets the land from [Terrain Tiles](https://github.com/tilezen/joerd/blob/master/docs/attribution.md), [EOxCloudless 2016](https://cloudless.eox.at) (CC BY 4.0), [OpenFreeMap](https://openfreemap.org) and NASA; the server gets weather reports from the [Iowa Environmental Mesonet](https://mesonet.agron.iastate.edu), or else from [Open-Meteo](https://open-meteo.com) (CC BY 4.0). Keep the sources with pictures that you share: a small line in the corner does that.
 
+Each type of aircraft has its own lamps. From close by, the wing tips, the body and the tail leave separate lines, as far apart as the type is wide ([FAA](https://www.faa.gov/airports/engineering/aircraft_char_database) sizes). The A320 family flashes as the maker of its lamps describes, other Airbus and Boeing types as their family usually does, and all others as is usual for their class, so a new type has lamps at once. The lists of aircraft are downloaded again every week, when you downloaded them before. `claude-sdr-control/data/aircraft-lights.csv` then has all types, how often they fly in your copy of the archive, and what each profile is based on.
+
 Aircraft send their altitude for a standard air pressure. The pressure that low aircraft have set is stored too, and used to correct the heights.
 
 Flights, range and statistics received from the HackRF are kept in `claude-sdr-control/data/sdr.db`, flights for one year.
@@ -297,6 +299,7 @@ sdr/
     │   ├── airport.py                 # Airports and runways
     │   ├── airport_routes.py          # Runways, holding patterns and routes near Brussels Airport
     │   ├── airport_archive.py         # The same for every airport, from the worldwide archive
+    │   ├── aircraft_lights.py         # Lamps of every type of aircraft, for the night photos
     │   ├── night_photo.py             # Weather and videos for the night photos
     │   ├── beast_output.py            # Received messages for other programs (port 30005)
     │   ├── decoders/                  # IQ signal decoders (7 decoders)
@@ -394,6 +397,14 @@ See our [Contributing Guide](CONTRIBUTING.md) for detailed information on:
 **Note:** You don't need SDR hardware to contribute! The REPLAY mode allows full development using cached data.
 
 ## Roadmap
+
+### Night photos
+
+- [x] Lamps per type of aircraft: rhythm, color and place
+- [ ] The aircraft themselves in 3D, for short exposures and for watching live. Needs free models per type, or simple shapes in the right size
+- [ ] Better flash patterns for the types that fly most and now have those of their class (`aircraft-lights.csv` has them in that order)
+
+### AI Radio Intelligence System
 
 This project is evolving into an **AI Radio Intelligence System** — transforming from single-SDR signal processing into a comprehensive, AI-powered radio monitoring platform.
 

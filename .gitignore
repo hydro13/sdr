@@ -93,6 +93,9 @@ claude-sdr-control/logs/screenshots/portapack-closeup.jpg
 # Downloaded airport lists
 claude-sdr-control/data/airports/
 
+# Lights of every type of aircraft
+claude-sdr-control/data/aircraft-lights.csv
+
 # Weather reports and videos of the night photos
 claude-sdr-control/data/weather/
 claude-sdr-control/data/videos/

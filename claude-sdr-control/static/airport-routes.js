@@ -304,7 +304,7 @@ function build(data, since, until) {
         const type = item.kind ? KINDS.indexOf(item.kind) : 2;
         const runway = RUNWAYS.indexOf(item.runway ?? UNKNOWN);
         const info = {
-            key: `${item.icao} ${item.points[0][0]}`, name: item.callsign || item.icao, type, runway,
+            key: `${item.icao} ${item.points[0][0]}`, icao: item.icao, name: item.callsign || item.icao, type, runway,
             holds: item.holds, corrected: false
         };
         const lastKnown = points.findLast(point => point[3] != null);
@@ -919,6 +919,7 @@ const night = new Night({
     segments: () => segments,
     moment: () => moment,
     filter: () => JSON.stringify([settings.arrivals, settings.departures, settings.holds, settings.hidden, settings.ceiling]),
+    icao: flight => flights[flight].icao,
     shown: (runway, type, hold) => Boolean((type < 2 && uniforms.kinds.value[type] && uniforms.runways.value[runway])
         || (hold && uniforms.kinds.value[2])),
     view: () => ({ position: camera.position, quaternion: camera.quaternion, fov: camera.fov, up: standing?.up })
