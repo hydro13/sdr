@@ -7,6 +7,7 @@ Parses LOGS/ADSB.TXT format:
 """
 
 import re
+import time
 from typing import Dict, List, Optional, Tuple
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -25,6 +26,7 @@ class Aircraft:
     vertical_rate: Optional[int] = None  # ft/min
     squawk: Optional[str] = None  # transponder code
     last_seen: Optional[datetime] = None
+    position_time: Optional[float] = None  # time.monotonic() when the position was parsed
     frames_received: int = 0
     raw_frames: List[str] = field(default_factory=list)  # Last 10 frames
 
@@ -67,6 +69,9 @@ class Aircraft:
                 self.longitude = new_lon
             except ValueError:
                 pass
+
+        if 'Lat' in fields and 'Lon' in fields:
+            self.position_time = time.monotonic()
 
         if 'Hdg' in fields:
             try:

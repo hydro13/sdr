@@ -30,6 +30,7 @@ Usage:
 import ctypes
 import logging
 import os
+import queue
 import sys
 from pathlib import Path
 import numpy as np
@@ -107,6 +108,9 @@ class HackRFBackend:
     Manages a single HackRF device for SDR operations.
     """
 
+    STREAM_BUFFER_SECONDS = 1.0   # unread samples kept before the oldest are dropped
+    STREAM_TIMEOUT = 3.0          # s without samples before the device counts as lost
+
     def __init__(self):
         """Initialize HackRF backend (does not connect yet)"""
         self.device = None
@@ -117,6 +121,11 @@ class HackRFBackend:
         self.current_sample_rate = None
         self.current_lna_gain = None
         self.current_vga_gain = None
+
+        # Continuous reception, see start_stream()
+        self._stream_queue = None
+        self._stream_rest = bytearray()
+        self.stream_bytes_dropped = 0
 
         # Device info
         self.serial_number = None
@@ -396,6 +405,74 @@ class HackRFBackend:
         except Exception as e:
             logger.error(f"Failed to read samples: {e}")
             raise HackRFError(f"Read samples failed: {e}")
+
+    async def start_stream(self):
+        """
+        Start receiving without interruption; fetch the samples with read_stream().
+
+        read_samples() stops and restarts the receiver on every call, and
+        everything transmitted in between is missed.
+        """
+        self._check_connected()
+        if self.current_frequency is None or self.current_sample_rate is None:
+            raise HackRFError("Set the frequency and sample rate first.")
+
+        pending = queue.Queue()
+        max_bytes = 2 * self.current_sample_rate * self.STREAM_BUFFER_SECONDS
+
+        def on_samples(data) -> bool:
+            # Runs in libhackrf's USB thread, which must never wait
+            while pending.qsize() * len(data) >= max_bytes:
+                try:
+                    self.stream_bytes_dropped += len(pending.get_nowait())
+                except queue.Empty:
+                    break
+            pending.put(data)
+            return False      # keep receiving
+
+        self._stream_queue = pending
+        self._stream_rest = bytearray()
+        self.stream_bytes_dropped = 0
+        self.device.sample_count_limit = 0      # no limit
+        try:
+            await asyncio.get_running_loop().run_in_executor(
+                None, self.device.start_rx, on_samples)
+        except Exception as e:
+            self._stream_queue = None
+            raise HackRFError(f"Start streaming failed: {e}")
+
+    async def read_stream(self, num_samples: int) -> bytes:
+        """
+        Wait for the next num_samples samples of the running stream.
+
+        Returns raw int8 IQ data (I,Q,I,Q,...), like read_samples().
+        """
+        if self._stream_queue is None:
+            raise HackRFError("Not streaming. Call start_stream() first.")
+        return await asyncio.get_running_loop().run_in_executor(
+            None, self._collect, 2 * num_samples)
+
+    def _collect(self, num_bytes: int) -> bytes:
+        rest = self._stream_rest
+        while len(rest) < num_bytes:
+            try:
+                rest += self._stream_queue.get(timeout=self.STREAM_TIMEOUT)
+            except queue.Empty:
+                raise HackRFError("The HackRF stopped sending samples")
+        block = bytes(rest[:num_bytes])
+        del rest[:num_bytes]
+        return block
+
+    async def stop_stream(self):
+        """Stop the stream started by start_stream()."""
+        if self._stream_queue is None:
+            return
+        self._stream_queue = None
+        if self.device:
+            try:
+                await asyncio.get_running_loop().run_in_executor(None, self.device.stop_rx)
+            except Exception as e:
+                raise HackRFError(f"Stop streaming failed: {e}")
 
     def get_status(self) -> Dict[str, Any]:
         """

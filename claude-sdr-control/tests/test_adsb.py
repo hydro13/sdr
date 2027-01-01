@@ -1,6 +1,7 @@
 """ADS-B reception, from synthetic radio signal to aircraft with a position."""
 
 import asyncio
+import threading
 import time
 
 import numpy as np
@@ -73,6 +74,23 @@ def test_fast_enough_for_live_reception():
     start = time.perf_counter()
     detect(second)
     assert time.perf_counter() - start < 1.0
+
+
+def split_decode(iq, cuts):
+    decoder = ADSBDecoder()
+    lines = []
+    for block in np.split(iq, cuts):
+        lines += decoder._decode_block(block, 0.0)
+    return [line.split()[1] for line in lines]
+
+
+def test_messages_cut_by_the_end_of_a_block():
+    sent = positions(3)
+    iq = sig.modulate(sent, [5, 205, 405], 620)
+    # Cut at every sample of the second message, including its first and last
+    for cut in range(4 * 200, 4 * 335):
+        assert split_decode(iq, [cut]) == sent
+    assert split_decode(iq, range(100, len(iq), 100)) == sent     # blocks shorter than a message
 
 
 # --- Positions -----------------------------------------------------------
@@ -182,17 +200,29 @@ def test_signal_to_aircraft(monkeypatch):
 
 
 class FakeHackRF:
-    """Behaves like pyhackrf2.HackRF: returns floats, keeps int8 in buffer."""
+    """Streams the same block over and over, like pyhackrf2.HackRF.start_rx()."""
 
     def __init__(self, data: bytes):
         self.data = data
         self.sample_rate = None
+        self.starts = 0
+        self.running = False
 
-    def read_samples(self, num_samples):
-        time.sleep(0.02)
-        self.buffer = bytearray(self.data.ljust(2 * num_samples, b'\0')[:2 * num_samples])
-        values = np.frombuffer(self.buffer, dtype=np.int8).astype(np.float64)
-        return values.view(np.complex128) / 127.5 - (1 + 1j)
+    def start_rx(self, pipe_function):
+        self.starts += 1
+        self.running = True
+        self.thread = threading.Thread(target=self._receive, args=(pipe_function,))
+        self.thread.start()
+
+    def _receive(self, pipe_function):
+        block = bytearray(self.data.ljust(262144, b'\0'))
+        while self.running:
+            pipe_function(block)
+            time.sleep(0.01)
+
+    def stop_rx(self):
+        self.running = False
+        self.thread.join()
 
 
 def test_through_the_gateway(monkeypatch):
@@ -225,6 +255,7 @@ def test_through_the_gateway(monkeypatch):
             if gateway.streaming_task:
                 await gateway.streaming_task
         assert device.sample_rate == 4_000_000
+        assert device.starts == 1 and not device.running
         return parser
 
     check_flight(asyncio.run(scenario()))
