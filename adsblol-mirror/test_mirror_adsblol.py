@@ -55,6 +55,18 @@ def test_goes_on_after_an_interruption(tmp_path):
     assert not mirror.mirror_day(tmp_path, DAY, opener=server) and len(server.downloads) == 3
 
 
+def test_check_finds_damage_on_the_disk(tmp_path):
+    server = Server()
+    mirror.mirror_day(tmp_path, DAY, opener=server)
+    folder = tmp_path / '2026' / '2026-12-30'
+    assert mirror.check_day(folder)
+    (folder / 'day.tar.ab').write_bytes(b'c' * 1000)
+    assert not mirror.check_day(folder)
+    server.downloads.clear()
+    assert mirror.mirror_day(tmp_path, DAY, opener=server) and mirror.check_day(folder)
+    assert [url for url, start in server.downloads] == ['day.tar.ab']
+
+
 def test_damaged_files_are_not_kept(tmp_path):
     with pytest.raises(OSError, match='damaged'):
         mirror.mirror_day(tmp_path, DAY, opener=Server(damaged=True))

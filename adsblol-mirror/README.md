@@ -9,6 +9,7 @@ python mirror_adsblol.py E:/adsblol 2026-01-01 2026-12-31
 - About 3.5 GB per day in 2026, so about 1.3 TB for the whole year. The archive starts in February 2023; the first months have other file names and are not supported yet.
 - Newest day first, one file at a time. `--max-mbit 200` keeps the connection usable for others.
 - Every file is checked against the SHA-256 that GitHub gives. Run the same command again after an interruption: it goes on where it was.
+- `--check` reads the complete days back from the disk and removes files that got damaged there; the next run downloads those again.
 - A day is complete when its folder has a file `SHA256SUMS`. The program stops when less than 20 GB would be left free.
 
 Result: `E:/adsblol/2026/2026-12-30/v2026.12.30-planes-readsb-prod-0.tar.aa`, `.ab`, and so on. The pieces of a day are one tar archive; `README.txt` on the disk says how to unpack it.

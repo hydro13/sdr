@@ -155,12 +155,34 @@ def mirror_day(target: Path, day: date, max_speed: float = 0, opener: Callable =
     return True
 
 
+def check_day(folder: Path) -> bool:
+    """Read a complete day back from the disk. Damaged files are removed, so the next run gets them again."""
+    intact = True
+    for line in (folder / SUMS).read_text(encoding='ascii').splitlines():
+        expected, name = line.split('  ', 1)
+        checksum = hashlib.sha256()
+        try:
+            with open(folder / name, 'rb') as stream:
+                while block := stream.read(BLOCK):
+                    checksum.update(block)
+        except FileNotFoundError:
+            pass
+        if checksum.hexdigest() != expected:
+            log(f'{folder.name}: {name} is damaged or missing')
+            (folder / name).unlink(missing_ok=True)
+            intact = False
+    if not intact:
+        (folder / SUMS).unlink()
+    return intact
+
+
 def main():
     parser = argparse.ArgumentParser(description='Keep an own copy of the adsb.lol archive.')
     parser.add_argument('target', type=Path, help='existing folder on the disk for the archive')
     parser.add_argument('first', type=date.fromisoformat, help='day as YYYY-MM-DD')
     parser.add_argument('last', type=date.fromisoformat, nargs='?', help='last day, without it: yesterday')
     parser.add_argument('--max-mbit', type=float, default=0, help='highest speed in Mbit/s, to keep the connection usable')
+    parser.add_argument('--check', action='store_true', help='read back the days that are complete, download nothing')
     parser.add_argument('--log', help='write to the end of this file instead of the screen')
     options = parser.parse_args()
     if options.log:
@@ -168,6 +190,13 @@ def main():
     if not options.target.is_dir():
         # Never create it: without the disk, this would fill another one
         sys.exit(f'{options.target} does not exist. Is the disk connected?')
+    if options.check:
+        last = (options.last or date.max).isoformat()
+        folders = [each.parent for each in sorted(options.target.glob(f'*/*/{SUMS}'))
+                   if options.first.isoformat() <= each.parent.name <= last]
+        damaged = [folder.name for folder in folders if not check_day(folder)]
+        log(f'{len(folders)} days read back. Damaged: {", ".join(damaged) or "none"}')
+        sys.exit(bool(damaged))
     about = options.target / 'README.txt'
     if not about.exists():
         about.write_text(ABOUT, encoding='utf-8')
