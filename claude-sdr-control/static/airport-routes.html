@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Routes around Brussels Airport</title>
+    <title>Airport routes</title>
     <link rel="stylesheet" href="airport-routes.css">
     <script type="importmap">
     {
@@ -21,19 +21,25 @@
     <script type="module" src="airport-routes.js"></script>
 </head>
 <body>
-    <canvas id="view" aria-label="Flown routes around Brussels Airport in 3D"></canvas>
+    <canvas id="view" aria-label="Flown routes around the airport in 3D"></canvas>
     <div id="labels" aria-hidden="true"></div>
 
     <aside id="panel">
         <header>
-            <h1>Brussels Airport routes</h1>
+            <h1>Airport routes</h1>
             <a href="adsb-dashboard.html">Live map</a>
             <button id="collapse" aria-label="Hide or show the settings" aria-expanded="true">–</button>
         </header>
         <div id="settings">
+            <section id="choose-airport" hidden>
+                <input id="airport-search" type="search" autocomplete="off" aria-label="Another airport"
+                       placeholder="Other airport: name, city or code">
+                <div id="airport-results"></div>
+            </section>
             <section>
                 <label class="line">Period
                     <select id="period">
+                        <option value="latest" data-other hidden>Newest archive day</option>
                         <option value="today">Today</option>
                         <option value="yesterday">Yesterday</option>
                         <option value="week">Last 7 days</option>
@@ -54,7 +60,7 @@
                 <label><input type="checkbox" data-setting="arrivals"> Arrivals <span id="count-arrivals"></span></label>
                 <label><input type="checkbox" data-setting="departures"> Departures <span id="count-departures"></span></label>
                 <label><input type="checkbox" data-setting="holds"> Holding patterns <span id="count-holds"></span></label>
-                <label><input type="checkbox" data-setting="fixes"> Holding points</label>
+                <label data-brussels><input type="checkbox" data-setting="fixes"> Holding points</label>
                 <h2>Runway</h2>
                 <div id="runways"></div>
             </section>
@@ -75,7 +81,7 @@
                 <label class="line">Height × <output id="stretch-text"></output>
                     <input type="range" data-setting="stretch" min="1" max="12" step="1" aria-label="Height stretched"></label>
                 <label><input type="checkbox" data-setting="shadow"> Shadow on the ground</label>
-                <label><input type="checkbox" data-setting="own"> Only what my antenna received</label>
+                <label data-brussels><input type="checkbox" data-setting="own"> Only what my antenna received</label>
             </section>
 
             <details>
@@ -91,7 +97,8 @@
                 <p>These are routes as flown, worked out from received positions. They are not official procedures.</p>
                 <p>A runway is only named when the aircraft was seen in line with it. Gaps in a line were not received by anyone.</p>
                 <p>Holding patterns are full circles at nearly the same altitude, above 4,000 ft. Slow, light aircraft are left out.</p>
-                <p>Holding points, with the levels between which aircraft wait there, are from the
+                <p>Times are in your own time zone.</p>
+                <p data-brussels>Holding points, with the levels between which aircraft wait there, are from the
                     <a href="https://ds1.static.rtbf.be/article/pdf/eb_amdt_a_2015_03_en_2015-04-02-1424369055.pdf" target="_blank" rel="noopener">official publication of April 2015</a>.
                     They may have changed since.</p>
                 <p id="pressure"></p>
@@ -110,7 +117,7 @@
         <button data-view="along">Along</button>
         <select id="axis" aria-label="Runway for the side and along views"></select>
         <button id="stand-home" title="Look around from your antenna" hidden>Home</button>
-        <button id="stand-tower" title="Look around from the control tower">Tower</button>
+        <button id="stand-tower" data-brussels title="Look around from the control tower">Tower</button>
         <button id="stand-here" title="Look around from the point the map turns around">Stand here</button>
     </div>
 

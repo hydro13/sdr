@@ -8,7 +8,7 @@ Kind, runway and holding patterns are worked out from the received positions.
 They are estimates, not official procedures or airport data, and a runway is
 only named when the aircraft was seen in line with it.
 
-Runway ends: OurAirports (https://ourairports.com/data/), public domain.
+The functions work for every airport; altitudes are compared with its elevation.
 """
 
 import asyncio
@@ -26,18 +26,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import func
 
 from .adsb_api import same_origin
+from .airport import BRUSSELS, Airport
 from .adsb_history import FLIGHT_GAP, KEEP_FLIGHTS_DAYS, Flight, to_datetime, to_timestamp
 from .database import ADSBNetworkTrack, ADSBPressure, ADSBTrack
 
 logger = logging.getLogger(__name__)
-
-AIRPORT = (50.9014, 4.4844)
-RUNWAY_ENDS = {
-    '01': (50.88690, 4.49142), '19': (50.91290, 4.50202),
-    '07L': (50.89890, 4.45566), '25R': (50.91260, 4.50263),
-    '07R': (50.88900, 4.48042), '25L': (50.89890, 4.52330),
-}
-PAIRS = (('01', '19'), ('07L', '25R'), ('07R', '25L'))
 
 RADIUS_KM = 100
 MAX_GAP = 45                  # s; straight flight is recorded every 30 s, so longer was not received
@@ -59,16 +52,9 @@ HOLD_MAX_KM = 12              # between start and end of one circle
 # Points are [time, lat, lon, altitude, speed, heading], as in adsb_tracks
 TIME, LAT, LON, ALTITUDE, SPEED, HEADING = range(6)
 
-KM_PER_DEGREE = 111.195
 FOOT = 0.0003048              # km
 SIMPLIFY_KM = 0.04
 SIMPLIFY_HEIGHT_KM = 0.015
-EAST = KM_PER_DEGREE * math.cos(math.radians(AIRPORT[0]))
-
-
-def to_km(lat: float, lon: float) -> Tuple[float, float]:
-    """Kilometres east and north of the airport; precise enough this close."""
-    return (lon - AIRPORT[1]) * EAST, (lat - AIRPORT[0]) * KM_PER_DEGREE
 
 
 def difference(a: float, b: float) -> float:
@@ -76,36 +62,15 @@ def difference(a: float, b: float) -> float:
     return (a - b + 180) % 360 - 180
 
 
-class Runway:
-    """A runway in one direction, for example 25R."""
-
-    def __init__(self, name: str, start: Tuple[float, float], end: Tuple[float, float]):
-        self.name = name
-        self.x, self.y = to_km(*start)
-        end_x, end_y = to_km(*end)
-        self.length = math.hypot(end_x - self.x, end_y - self.y)
-        self.east, self.north = (end_x - self.x) / self.length, (end_y - self.y) / self.length
-        self.heading = math.degrees(math.atan2(self.east, self.north)) % 360
-
-    def place(self, x: float, y: float) -> Tuple[float, float]:
-        """Kilometres past the start of the runway, and beside its center line."""
-        dx, dy = x - self.x, y - self.y
-        return dx * self.east + dy * self.north, abs(dx * self.north - dy * self.east)
-
-
-RUNWAYS = [Runway(name, RUNWAY_ENDS[name], RUNWAY_ENDS[other])
-           for pair in PAIRS for name, other in (pair, pair[::-1])]
-
-
-def find_landing(points: List[list]) -> Optional[str]:
+def find_landing(points: List[list], airport: Airport = BRUSSELS) -> Optional[str]:
     """Runway of the last approach: in line with it, close, and descending."""
     best = None
-    for runway in RUNWAYS:
+    for runway in airport.runways:
         aligned = []
         for point in points:
-            if point[ALTITUDE] > 6000 or point[HEADING] is None:
+            if point[ALTITUDE] - airport.elevation > 5800 or point[HEADING] is None:
                 continue
-            along, beside = runway.place(*to_km(point[LAT], point[LON]))
+            along, beside = runway.place(*airport.to_km(point[LAT], point[LON]))
             if (-20 <= along <= 0.5 and beside <= 0.35 - 0.02 * min(along, 0)
                     and abs(difference(point[HEADING], runway.heading)) <= 12):
                 aligned.append((point, along))
@@ -118,14 +83,14 @@ def find_landing(points: List[list]) -> Optional[str]:
     return best and best[1]
 
 
-def find_takeoff(points: List[list]) -> Optional[str]:
+def find_takeoff(points: List[list], airport: Airport = BRUSSELS) -> Optional[str]:
     """Runway the aircraft climbed away from, when it was heard early enough."""
-    for runway in RUNWAYS:
+    for runway in airport.runways:
         aligned = []
         for point in points:
-            if point[ALTITUDE] > 4000 or point[HEADING] is None:
+            if point[ALTITUDE] - airport.elevation > 3800 or point[HEADING] is None:
                 continue
-            along, beside = runway.place(*to_km(point[LAT], point[LON]))
+            along, beside = runway.place(*airport.to_km(point[LAT], point[LON]))
             if (0 <= along <= runway.length + 6 and beside <= 0.5
                     and abs(difference(point[HEADING], runway.heading)) <= 12):
                 aligned.append(point)
@@ -134,38 +99,41 @@ def find_takeoff(points: List[list]) -> Optional[str]:
     return None
 
 
-def classify(points: List[list]) -> Tuple[Optional[str], Optional[str]]:
-    """('arrival', 'departure' or None, runway or None) of a track."""
+def classify(points: List[list], airport: Airport = BRUSSELS, near_km: float = 20) -> Tuple[Optional[str], Optional[str]]:
+    """
+    ('arrival', 'departure' or None, runway or None) of a track.
+    Without a runway it must begin or end within near_km of the airport.
+    """
     points = [point for point in points if point[ALTITUDE] is not None]
     if len(points) < 2 or max(point[SPEED] or 0 for point in points) < AIRLINER_SPEED:
         return None, None
-    runway = find_landing(points)
+    runway = find_landing(points, airport)
     if runway:
         return 'arrival', runway
 
-    first, last = points[0], points[-1]
-    distances = [math.hypot(*to_km(point[LAT], point[LON])) for point in points]
-    altitudes = [point[ALTITUDE] for point in points]
-    if (distances[0] <= 20 and first[ALTITUDE] <= min(9000, 1500 + 600 * distances[0])
-            and max(altitudes) - first[ALTITUDE] >= 300 and distances[-1] - distances[0] >= 1.5):
-        return 'departure', find_takeoff(points)
-    if (distances[-1] <= 20 and last[ALTITUDE] <= 6000
-            and max(altitudes) - last[ALTITUDE] >= 1000 and distances[0] - distances[-1] >= 5):
+    distances = [math.hypot(*airport.to_km(point[LAT], point[LON])) for point in points]
+    altitudes = [point[ALTITUDE] - airport.elevation for point in points]
+    if (distances[0] <= near_km and altitudes[0] <= min(8800, 1300 + 600 * distances[0])
+            and max(altitudes) - altitudes[0] >= 300 and distances[-1] - distances[0] >= 1.5):
+        return 'departure', find_takeoff(points, airport)
+    if (distances[-1] <= near_km and altitudes[-1] <= 5800
+            and max(altitudes) - altitudes[-1] >= 1000 and distances[0] - distances[-1] >= 5):
         return 'arrival', None
     return None, None
 
 
-def find_holds(points: List[list]) -> List[list]:
+def find_holds(points: List[list], airport: Airport = BRUSSELS) -> List[list]:
     """Full circles at nearly the same altitude: [start time, end time, circles]."""
     holds: List[list] = []
+    lowest = airport.elevation + HOLD_MIN_ALTITUDE - 200
     run: List[list] = []        # received without gaps since the last circle
     turned: List[float] = []    # total turn at each of them
     for point in points:
         if point[HEADING] is None:
             continue
-        if (point[ALTITUDE] or 0) < HOLD_MIN_ALTITUDE or (run and point[TIME] - run[-1][TIME] > MAX_GAP):
+        if (point[ALTITUDE] or 0) < lowest or (run and point[TIME] - run[-1][TIME] > MAX_GAP):
             run, turned = [], []
-            if (point[ALTITUDE] or 0) < HOLD_MIN_ALTITUDE:
+            if (point[ALTITUDE] or 0) < lowest:
                 continue
         turned.append(turned[-1] + difference(point[HEADING], run[-1][HEADING]) if run else 0.0)
         run.append(point)
@@ -177,7 +145,7 @@ def find_holds(points: List[list]) -> List[list]:
             continue
         circle = run[start:]
         altitudes = [each[ALTITUDE] for each in circle]
-        (x1, y1), (x2, y2) = (to_km(each[LAT], each[LON]) for each in (circle[0], circle[-1]))
+        (x1, y1), (x2, y2) = (airport.to_km(each[LAT], each[LON]) for each in (circle[0], circle[-1]))
         if (statistics.median(each[SPEED] or 0 for each in circle) < HOLD_MIN_SPEED
                 or max(altitudes) - min(altitudes) > HOLD_MAX_SPREAD or math.hypot(x2 - x1, y2 - y1) > HOLD_MAX_KM):
             continue
@@ -203,7 +171,7 @@ def merge(own: List[list], other: List[list]) -> List[list]:
     return sorted(result, key=lambda point: point[TIME])
 
 
-def describe(tracks: List[Tuple[object, List[list]]]) -> Optional[str]:
+def describe(tracks: List[Tuple[object, List[list]]], airport: Airport = BRUSSELS) -> Optional[str]:
     """
     JSON of one flight, or None when it has nothing to do with the airport.
     tracks are (row, points) of the same flight, the most trusted first.
@@ -212,15 +180,21 @@ def describe(tracks: List[Tuple[object, List[list]]]) -> Optional[str]:
     for row, track in tracks:
         other = 0 if isinstance(row.key[0], int) else 1
         near = [[*point[:6], other] for point in track
-                if math.hypot(*to_km(point[LAT], point[LON])) <= RADIUS_KM]
+                if math.hypot(*airport.to_km(point[LAT], point[LON])) <= RADIUS_KM]
         points = merge(points, near) if points else near
-    kind, runway = classify(points)
-    holds = find_holds(points)
+    kind, runway = classify(points, airport)
+    holds = find_holds(points, airport)
     if not kind and not holds:
         return None
+    return flight_json(
+        next((row.key[0] for row, _ in tracks if isinstance(row.key[0], int)), None), tracks[0][0].icao,
+        next((row.callsign for row, _ in tracks if row.callsign), None), kind, runway, holds, points)
+
+
+def flight_json(key: Optional[int], icao: str, callsign: Optional[str], kind: Optional[str],
+                runway: Optional[str], holds: List[list], points: List[list]) -> str:
     return json.dumps({
-        'id': next((row.key[0] for row, _ in tracks if isinstance(row.key[0], int)), None),
-        'icao': tracks[0][0].icao, 'callsign': next((row.callsign for row, _ in tracks if row.callsign), None),
+        'id': key, 'icao': icao, 'callsign': callsign,
         'kind': kind, 'runway': runway, 'holds': holds,
         # The last value is 1 when others received the point
         'points': [[round(point[TIME]), round(point[LAT], 4), round(point[LON], 4), point[ALTITUDE], point[6]]
@@ -282,8 +256,7 @@ class AirportRoutes:
             own = db.query(func.min(ADSBTrack.start_time)).scalar()
             firsts.append(own and to_timestamp(own))
         head = json.dumps({
-            'airport': AIRPORT,
-            'runways': [{'names': pair, 'ends': [RUNWAY_ENDS[name] for name in pair]} for pair in PAIRS],
+            'airport': BRUSSELS.describe(),
             'max_gap': MAX_GAP,
             'pressure': pressure,
             'recorded_since': min((first for first in firsts if first), default=None),
@@ -318,16 +291,16 @@ class AirportRoutes:
         return points
 
 
-def relevant(points: List[list]) -> bool:
+def relevant(points: List[list], airport: Airport = BRUSSELS) -> bool:
     """Worth keeping: flew to or from the airport, or circled near it."""
-    return classify(points)[0] is not None or bool(find_holds(points))
+    return classify(points, airport)[0] is not None or bool(find_holds(points, airport))
 
 
-def simplify(points: List[list]) -> List[list]:
+def simplify(points: List[list], airport: Airport = BRUSSELS) -> List[list]:
     """Leave out points that are on the line between their neighbours, and keep one every 30 s."""
     if len(points) < 3:
         return points
-    places = [(*to_km(point[LAT], point[LON]), (point[ALTITUDE] or 0) * FOOT) for point in points]
+    places = [(*airport.to_km(point[LAT], point[LON]), (point[ALTITUDE] or 0) * FOOT) for point in points]
 
     def straight(first: int, last: int) -> bool:
         duration = points[last][TIME] - points[first][TIME]
@@ -363,9 +336,12 @@ class Pressure:
         if altitude is not None and altitude <= PRESSURE_MAX_ALTITUDE and qnh and 940 <= qnh <= 1060:
             self._settings.setdefault(int(moment // PRESSURE_INTERVAL * PRESSURE_INTERVAL), []).append(qnh)
 
+    def values(self) -> List[list]:
+        return [[start, round(statistics.median(settings), 1)] for start, settings in sorted(self._settings.items())]
+
     def save(self, db):
-        for start, settings in self._settings.items():
-            db.merge(ADSBPressure(time=start, qnh=round(statistics.median(settings), 1)))
+        for start, qnh in self.values():
+            db.merge(ADSBPressure(time=start, qnh=qnh))
 
     def forget_before(self, moment: float):
         self._settings = {start: each for start, each in self._settings.items()
@@ -402,7 +378,7 @@ class NetworkRecorder:
         now = self.clock()
         for ac in aircraft:
             moment = round(now - ac['position_age'], 1)
-            distance = math.hypot(*to_km(ac['latitude'], ac['longitude']))
+            distance = BRUSSELS.distance(ac['latitude'], ac['longitude'])
             flight = self.active.get(ac['icao'])
             if ac['on_ground'] or distance > RADIUS_KM or now - moment > MAX_GAP:
                 # The next time it takes off is another flight
@@ -479,16 +455,33 @@ class NetworkRecorder:
         await asyncio.to_thread(self.flush)
 
 
-def create_routes_router(session_factory) -> APIRouter:
+def create_routes_router(session_factory, airports=None, archive=None) -> APIRouter:
+    """airports is an AirportList and archive an AirportArchive, for other airports than Brussels."""
     router = APIRouter(prefix='/api/adsb', dependencies=[Depends(same_origin)])
-    airport = AirportRoutes(session_factory)
+    brussels = AirportRoutes(session_factory)
 
     @router.get('/routes')
     def get_routes(since: float = Query(ge=0, le=1e11), until: float = Query(ge=0, le=1e11),
-                   own: bool = False):
+                   own: bool = False, airport: str = Query(BRUSSELS.code, max_length=10)):
         """Arrivals, departures and holding patterns in a period; own leaves out what others received."""
         if not 0 < until - since <= MAX_DAYS * 86400:
             raise HTTPException(422, f'Choose a period of at most {MAX_DAYS} days')
-        return Response(airport.routes(since, until, own), media_type='application/json')
+        if airport == BRUSSELS.code:
+            answer = brussels.routes(since, until, own)
+        else:
+            found = airports and airports.get(airport)
+            if not found:
+                raise HTTPException(404, 'Unknown airport')
+            answer = archive.routes(found, since, until)
+        return Response(answer, media_type='application/json')
+
+    @router.get('/airports')
+    def search_airports(search: str = Query('', max_length=50)):
+        """Airports to choose from; newest is the last day in the archive, if there is one."""
+        if not archive or not archive.folder:
+            return {'newest': None, 'airports': []}
+        keys = ('code', 'iata', 'name', 'city', 'country')
+        return {'newest': archive.newest(), 'airports': [
+            {key: airport.describe()[key] for key in keys} for airport in airports.search(search)]}
 
     return router

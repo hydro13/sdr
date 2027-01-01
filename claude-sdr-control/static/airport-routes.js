@@ -1,4 +1,5 @@
-// Flown routes around Brussels Airport in 3D. The server works out kind, runway
+// Flown routes around an airport in 3D: Brussels Airport, or ?airport=EHAM from
+// the worldwide archive. The server works out kind, runway
 // and holding patterns; the browser draws every flight as a thin line of light,
 // so routes that are used more become brighter.
 //
@@ -24,12 +25,17 @@ function h(tag, properties = {}, ...children) {
 
 const KM_PER_DEGREE = 111.195;
 const FOOT = 0.0003048;                 // km
-const AIRPORT_HEIGHT = 184;             // ft above sea level
 const PRESSURE_VALID = 3 * 3600;        // s a pressure is used before and after it was measured
 const RADIUS = 100;                     // km, as on the server
 const UNKNOWN = 'Not seen';
-const RUNWAYS = ['25R', '25L', '19', '01', '07L', '07R', UNKNOWN];
-const COLORS = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#9887ef', '#a3a8af'];
+const BRUSSELS = 'EBBR';
+const CODE = new URLSearchParams(location.search).get('airport') || BRUSSELS;
+const AT_BRUSSELS = CODE === BRUSSELS;
+const MAX_RUNWAYS = 33;                 // directions, with the unknown one
+const PALETTE = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#9887ef', '#0aac23', '#eb6263'];
+const GRAY = '#a3a8af';
+let RUNWAYS = ['25R', '25L', '19', '01', '07L', '07R', UNKNOWN];
+let COLORS = [...PALETTE.slice(0, 6), GRAY];
 const SOURCE_COLORS = ['#338ced', '#e76624'];
 const SOURCE_NAMES = ['My antenna', 'Other receivers'];
 // [name, lat, lon, lowest and highest level in ft]. From the AIP Belgium, EBBR AD 2.22, April 2015;
@@ -48,7 +54,7 @@ const KIND_NAMES = ['Arrival', 'Departure', 'Passing by'];
 const COLORINGS = ['runway', 'height', 'source', 'kind'];     // numbers as in the shader
 
 const DEFAULTS = {
-    period: 'today', arrivals: true, departures: true, holds: true, hidden: [], color: 'runway',
+    period: 'today', otherPeriod: 'latest', arrivals: true, departures: true, holds: true, hidden: [], color: 'runway',
     brightness: 0, ceiling: 25000, stretch: 4, shadow: true, own: false, fixes: true
 };
 const settings = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('airport-routes') || '{}') };
@@ -94,11 +100,26 @@ screen.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMateria
     blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor
 })));
 
+function runwayColors() {
+    return Array.from({ length: MAX_RUNWAYS }, (_, i) =>
+        new THREE.Color().setStyle(COLORS[i] || GRAY, THREE.LinearSRGBColorSpace));
+}
+
+/** Every direction its own color, or, when there are too many, every runway. */
+function nameRunways(pairs) {
+    if (AT_BRUSSELS) return;
+    const names = pairs.flatMap(pair => pair.names).slice(0, MAX_RUNWAYS - 1);
+    const perPair = names.length > PALETTE.length;
+    RUNWAYS = [...names, UNKNOWN];
+    COLORS = [...names.map((_, i) => PALETTE[perPair ? Math.floor(i / 2) : i] || GRAY), GRAY];
+    uniforms.colors.value = runwayColors();
+}
+
 const uniforms = {
     size: { value: new THREE.Vector2() }, stretch: { value: 1 }, now: { value: 0 }, trail: { value: 0 },
     ceiling: { value: 0 }, strength: { value: 1 }, chosen: { value: -1 }, colorBy: { value: 0 },
-    kinds: { value: [1, 1, 1] }, runways: { value: RUNWAYS.map(() => 1) },
-    colors: { value: COLORS.map(color => new THREE.Color().setStyle(color, THREE.LinearSRGBColorSpace)) },
+    kinds: { value: [1, 1, 1] }, runways: { value: Array(MAX_RUNWAYS).fill(1) },
+    colors: { value: runwayColors() },
     sources: { value: SOURCE_COLORS.map(color => new THREE.Color().setStyle(color, THREE.LinearSRGBColorSpace)) },
     kindColors: { value: KIND_COLORS.map(color => new THREE.Color().setStyle(color, THREE.LinearSRGBColorSpace)) }
 };
@@ -108,8 +129,8 @@ function lineMaterial(shadow) {
         uniforms: { ...uniforms, shadow: { value: shadow ? 1 : 0 } },
         vertexShader: `
             uniform vec2 size; uniform float stretch, now, trail, ceiling, strength, chosen, shadow;
-            uniform int colorBy; uniform float kinds[3], runways[${RUNWAYS.length}];
-            uniform vec3 colors[${COLORS.length}], sources[2], kindColors[3];
+            uniform int colorBy; uniform float kinds[3], runways[${MAX_RUNWAYS}];
+            uniform vec3 colors[${MAX_RUNWAYS}], sources[2], kindColors[3];
             attribute vec3 from, to; attribute vec2 times; attribute vec4 kind; attribute float flight;
             varying vec3 light; varying float side, wide;
 
@@ -171,6 +192,8 @@ const lines = new THREE.Mesh(shadowLines.geometry, lineMaterial(false));
 // --- Data ------------------------------------------------------------------
 
 let airport = null;                 // [lat, lon]
+let airportHeight = 0;              // ft above sea level
+let newestDay = null;               // of the worldwide archive, as 2026-12-30
 let flights = [];                   // without points, in the order of their number
 let segments = null;                // arrays as given to the graphics card
 let start = 0, end = 1;             // unix time of the first and last point
@@ -179,17 +202,23 @@ let request = 0;
 const midnight = (date, days = 0) => new Date(date.getFullYear(), date.getMonth(), date.getDate() + days);
 const isoDay = date => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 
+const currentPeriod = () => AT_BRUSSELS ? settings.period : settings.otherPeriod;
+
 function chosenPeriod() {
     const today = midnight(new Date());
     const monday = midnight(today, -((today.getDay() + 6) % 7));
     const custom = id => { const [y, m, d] = $(id).value.split('-').map(Number); return new Date(y, m - 1, d); };
+    if (currentPeriod() === 'latest') {
+        const start = Date.parse(`${newestDay}T00:00:00Z`) / 1000;      // the archive has days in UTC
+        return [start, start + 86400];
+    }
     const [first, after] = {
         today: () => [today, midnight(today, 1)],
         yesterday: () => [midnight(today, -1), today],
         week: () => [midnight(today, -7), midnight(today, 1)],
         lastweek: () => [midnight(monday, -7), monday],
         custom: () => [custom('from'), midnight(custom('to'), 1)]
-    }[settings.period]();
+    }[currentPeriod()]();
     return [first.getTime() / 1000, after.getTime() / 1000];
 }
 
@@ -218,8 +247,9 @@ async function load(keepTime = false) {
     if (!keepTime) setText($('summary'), 'Loading…');
     let data;
     try {
-        const query = new URLSearchParams({ since, until, own: settings.own });
+        const query = new URLSearchParams({ since, until, own: AT_BRUSSELS && settings.own, airport: CODE });
         const response = await fetch(`/api/adsb/routes?${query}`);
+        if (response.status === 404) return setText($('summary'), 'This airport is not known.');
         if (response.status === 422) return setText($('summary'), 'Choose at most 31 days.');
         if (!response.ok) throw new Error(response.status);
         data = await response.json();
@@ -230,23 +260,28 @@ async function load(keepTime = false) {
     }
     if (mine !== request) return;
     const wasAtEnd = moment >= end;
+    clearTimeout(load.again);
+    if (data.pending) load.again = setTimeout(() => { if (!playing) load(true); }, 4000);
+    if (!airport) nameRunways(data.airport.runways);
     build(data, since, until);
     if (!keepTime || wasAtEnd) moment = end;
     showCounts(data);
     applySettings();
     if (!$('axis').options.length) {
-        showRunways(data.runways);
-        showHoldingPoints();
+        showAirport(data.airport);
+        showRunways(data.airport.runways);
+        if (AT_BRUSSELS) showHoldingPoints();
         showCompass();
         loadHome();
         chooseAxis();
         setView('angle', false);
     }
-    if (!keepTime) chooseAxis();
+    chooseAxis();
 }
 
 function build(data, since, until) {
-    airport = data.airport;
+    airport = data.airport.place;
+    airportHeight = data.airport.elevation;
     const east = KM_PER_DEGREE * Math.cos(airport[0] * Math.PI / 180);
     const correction = pressureCorrection(data.pressure);
     const most = data.flights.reduce((sum, flight) => sum + flight.points.length, 0);
@@ -274,7 +309,7 @@ function build(data, since, until) {
             const add = correction(time);
             if (add !== null) info.corrected = true;
             const place = [(lon - airport[1]) * east,
-                Math.max(0, altitude + (add ?? 0) - AIRPORT_HEIGHT) * FOOT,
+                Math.max(0, altitude + (add ?? 0) - airportHeight) * FOOT,
                 -(lat - airport[0]) * KM_PER_DEGREE];
             start = Math.min(start, time);
             end = Math.max(end, time);
@@ -378,7 +413,9 @@ function updateTiles() {
         const z = TILE_LEVELS[0], size = 2 ** z;
         const column = Math.floor((airport[1] + 180) / 360 * size);
         const row = Math.floor((1 - Math.asinh(Math.tan(airport[0] * Math.PI / 180)) / Math.PI) / 2 * size);
-        for (let dx = -3; dx <= 3; dx++) for (let dy = -3; dy <= 3; dy++) visit(z, column + dx, row + dy);
+        const [west, , east] = tileBox(z, column, row);
+        const reach = Math.ceil((RADIUS + 10) / (east - west));
+        for (let dx = -reach; dx <= reach; dx++) for (let dy = -reach; dy <= reach; dy++) visit(z, column + dx, row + dy);
     }
     tiles.forEach((mesh, key) => { mesh.visible = wanted.has(key) && Boolean(mesh.userData.loaded); });
     if (tiles.size > 400) {
@@ -428,6 +465,36 @@ function showRunways(runways) {
     $('axis').append(...Object.keys(runwayEnds).sort().map(name => h('option', {}, name)));
 }
 
+function showAirport(info) {
+    document.title = `${info.name} routes`;
+    setText(document.querySelector('h1'), `${info.name} routes`);
+    document.querySelectorAll('[data-brussels]').forEach(element => { element.hidden = !AT_BRUSSELS; });
+}
+
+/** Search box for other airports, when the receiver computer has the worldwide archive. */
+async function offerAirports() {
+    const search = async text => (await fetch(`/api/adsb/airports?${new URLSearchParams({ search: text })}`)).json();
+    newestDay = (await search('')).newest;
+    $('choose-airport').hidden = !newestDay;
+    document.querySelectorAll('[data-other]').forEach(option => { option.hidden = AT_BRUSSELS; });
+    let timer = null, latest = 0;
+    $('airport-search').oninput = () => {
+        clearTimeout(timer);
+        timer = setTimeout(async () => {
+            const mine = ++latest, text = $('airport-search').value.trim();
+            const airports = text.length < 2 ? [] : (await search(text)).airports;
+            if (mine !== latest) return;
+            $('airport-results').replaceChildren(...airports.map(each => h('a',
+                { href: each.code === BRUSSELS ? location.pathname : `?airport=${encodeURIComponent(each.code)}` }, each.name,
+                h('small', {}, [each.iata, each.code, each.city, each.country].filter(Boolean).join(' · ')))));
+            if (text.length >= 2 && !airports.length) $('airport-results').append(h('small', {}, 'No airport found.'));
+        }, 250);
+    };
+    $('airport-search').onkeydown = event => {
+        if (event.key === 'Enter') $('airport-results').querySelector('a')?.click();
+    };
+}
+
 /** Names of the directions on the horizon, when standing somewhere. */
 function showCompass() {
     ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'].forEach((name, i) => {
@@ -441,8 +508,9 @@ function showCompass() {
 async function loadHome() {
     try {
         const { receiver } = await (await fetch('/api/adsb/config')).json();
-        $('stand-home').hidden = !receiver;
-        $('stand-home').onclick = () => stand('at home', toScene(receiver.lat, receiver.lon), EYES_AT_HOME, new THREE.Vector3());
+        const home = receiver && toScene(receiver.lat, receiver.lon);
+        $('stand-home').hidden = !home || Math.hypot(home.x, home.z) > RADIUS;
+        $('stand-home').onclick = () => stand('at home', home, EYES_AT_HOME, new THREE.Vector3());
     } catch (error) {
         console.error(error);
     }
@@ -733,14 +801,17 @@ function resize() {
 
 // --- Settings, legend and time ---------------------------------------------
 
+const hiddenName = name => AT_BRUSSELS ? name : `${CODE} ${name}`;
+const isHidden = name => settings.hidden.includes(hiddenName(name));
+
 function applySettings() {
     document.querySelectorAll('[data-setting]').forEach(input => {
         const value = settings[input.dataset.setting];
         if (input.type === 'checkbox') input.checked = value;
         else input.value = value;
     });
-    $('period').value = settings.period;
-    $('dates').hidden = settings.period !== 'custom';
+    $('period').value = currentPeriod();
+    $('dates').hidden = currentPeriod() !== 'custom';
     setText($('ceiling-text'), settings.ceiling >= 25000 ? 'all heights' : `${number(settings.ceiling)} ft`);
     setText($('stretch-text'), String(settings.stretch));
     showNote();
@@ -748,7 +819,7 @@ function applySettings() {
     uniforms.stretch.value = stretch();
     uniforms.ceiling.value = settings.ceiling >= 25000 ? 1e6 : settings.ceiling * FOOT;
     uniforms.kinds.value = [settings.arrivals, settings.departures, settings.holds].map(Number);
-    uniforms.runways.value = RUNWAYS.map(name => Number(!settings.hidden.includes(name)));
+    uniforms.runways.value = Array.from({ length: MAX_RUNWAYS }, (_, i) => Number(!isHidden(RUNWAYS[i])));
     uniforms.colorBy.value = COLORINGS.indexOf(settings.color);
     // One flight must be visible, and a thousand must still show which route is busier
     uniforms.strength.value = Math.min(0.9, 3 / Math.sqrt(Math.max(flights.length, 1))) * 2 ** settings.brightness;
@@ -768,8 +839,11 @@ function showCounts(data) {
     setText($('count-departures'), number(count(1)));
     setText($('count-holds'), number(holding));
     const since = data.recorded_since && new Date(data.recorded_since * 1000);
-    const text = `${number(count(0) + count(1))} flights, ${stamp(start)} to ${stamp(end)}.`;
-    setText($('summary'), flights.length ? text
+    const notes = [data.pending ? `Working out ${data.pending} more ${data.pending === 1 ? 'day' : 'days'}…` : '',
+        data.missing?.length ? `${data.missing.length} ${data.missing.length === 1 ? 'day is' : 'days are'} not in the archive yet.` : ''];
+    const text = flights.length ? `${number(count(0) + count(1))} flights, ${stamp(start)} to ${stamp(end)}.` : '';
+    setText($('summary'), !AT_BRUSSELS ? [text, ...notes].filter(Boolean).join(' ') || 'No flights in this period.'
+        : flights.length ? text
         : since ? `Nothing recorded in this period. The first flight is of ${since.toLocaleDateString('en-GB', { day: 'numeric', month: 'long' })}.`
             : 'Nothing recorded yet. Flights appear about half a minute after they are received.');
 
@@ -781,18 +855,19 @@ function showCounts(data) {
 }
 
 function showLegend() {
-    $('runways').replaceChildren(...RUNWAYS.map((name, i) => {
+    $('runways').replaceChildren(...RUNWAYS.flatMap((name, i) => {
         const count = flights.filter(each => each.runway === i && each.type < 2).length;
-        const button = h('button', { 'aria-pressed': !settings.hidden.includes(name) },
+        if (!count && RUNWAYS.length > PALETTE.length + 1 && !isHidden(name)) return [];
+        const button = h('button', { 'aria-pressed': !isHidden(name) },
             h('i', { className: 'swatch', style: { background: settings.color === 'runway' ? COLORS[i] : '#a3a8af' } }),
             name, h('small', {}, number(count)));
         button.onclick = () => {
-            settings.hidden = settings.hidden.includes(name)
-                ? settings.hidden.filter(each => each !== name) : [...settings.hidden, name];
+            settings.hidden = isHidden(name)
+                ? settings.hidden.filter(each => each !== hiddenName(name)) : [...settings.hidden, hiddenName(name)];
             save();
             applySettings();
         };
-        return button;
+        return [button];
     }));
     const swatches = (names, colors) => names.map((name, i) =>
         h('span', {}, h('i', { className: 'swatch', style: { background: colors[i] } }), name));
@@ -938,7 +1013,7 @@ function bind() {
     $('from').value = isoDay(week);
     $('to').value = isoDay(new Date());
     $('period').onchange = () => {
-        settings.period = $('period').value;
+        settings[AT_BRUSSELS ? 'period' : 'otherPeriod'] = $('period').value;
         save();
         applySettings();
         load();
@@ -1018,7 +1093,9 @@ function bind() {
 bind();
 resize();
 applySettings();
-load();
+await offerAirports().catch(console.error);
+if (!AT_BRUSSELS && !newestDay) setText($('summary'), 'Other airports need the worldwide archive on the receiver computer.');
+else load();
 requestAnimationFrame(frame);
 setInterval(() => {
     // New flights, when the period is not over yet
