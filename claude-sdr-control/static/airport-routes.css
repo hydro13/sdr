@@ -29,7 +29,8 @@ a { color: inherit; }
     font-size: 11.5px; line-height: 16px; white-space: nowrap; font-variant-numeric: tabular-nums;
 }
 #labels .runway { font-weight: 600; }
-#labels .height { color: var(--muted); }
+#labels .height, #labels .compass { color: var(--muted); }
+#labels .fix { color: #ffd866; }
 
 #panel, #cameras, #player, #tip { position: fixed; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
 #panel { top: 12px; left: 12px; width: 290px; max-height: calc(100dvh - 90px); display: flex; flex-direction: column; }
@@ -62,7 +63,7 @@ details { border-top: 1px solid var(--line); padding-top: 10px; color: var(--mut
 summary { cursor: pointer; }
 details p { margin-top: 7px; line-height: 1.45; }
 
-#cameras { top: 12px; right: 12px; padding: 6px; display: flex; gap: 6px; }
+#cameras { top: 12px; right: 12px; padding: 6px; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 #player {
     bottom: 26px; left: 50%; translate: -50%; width: min(640px, calc(100vw - 24px));
     display: flex; align-items: center; gap: 10px; padding: 8px 10px;
@@ -77,6 +78,6 @@ details p { margin-top: 7px; line-height: 1.45; }
 
 @media (max-width: 760px) {
     #panel { top: 8px; left: 8px; right: 8px; width: auto; max-height: 55dvh; }
-    #cameras { top: auto; bottom: 82px; right: 8px; }
-    #note { top: auto; bottom: 132px; }
+    #cameras { top: auto; bottom: 82px; right: 8px; left: 8px; }
+    #note { top: auto; bottom: 172px; }
 }

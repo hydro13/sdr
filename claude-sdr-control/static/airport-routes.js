@@ -32,6 +32,16 @@ const RUNWAYS = ['25R', '25L', '19', '01', '07L', '07R', UNKNOWN];
 const COLORS = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#9887ef', '#a3a8af'];
 const SOURCE_COLORS = ['#338ced', '#e76624'];
 const SOURCE_NAMES = ['My antenna', 'Other receivers'];
+// [name, lat, lon, lowest and highest level in ft]. From the AIP Belgium, EBBR AD 2.22, April 2015;
+// Nivor is given there as bearings and distances from two beacons
+const HOLDING_POINTS = [
+    ['Antwerpen', 51.1906, 4.4725, 8000, 14000], ['Bruno', 51.1186, 4.8419, 3000, 14000],
+    ['Flora', 50.8767, 5.1344, 6000, 14000], ['Gosly', 50.4539, 4.4414, 10000, 23000],
+    ['Kerky', 50.9269, 3.9926, 4000, 9000], ['Nivor', 50.694, 4.288, 3000, 9000]
+];
+// Place from OpenStreetMap; skeyes gives 54 m for the floor with the training room
+const TOWER = { lat: 50.90771, lon: 4.50853, up: 0.055 };
+const EYES_AT_HOME = 0.008;             // km above the ground
 const KINDS = ['arrival', 'departure'];
 const KIND_COLORS = ['#338ced', '#e76624', '#a3a8af'];
 const KIND_NAMES = ['Arrival', 'Departure', 'Passing by'];
@@ -39,7 +49,7 @@ const COLORINGS = ['runway', 'height', 'source', 'kind'];     // numbers as in t
 
 const DEFAULTS = {
     period: 'today', arrivals: true, departures: true, holds: true, hidden: [], color: 'runway',
-    brightness: 0, ceiling: 25000, stretch: 4, shadow: true, own: false
+    brightness: 0, ceiling: 25000, stretch: 4, shadow: true, own: false, fixes: true
 };
 const settings = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('airport-routes') || '{}') };
 const save = () => localStorage.setItem('airport-routes', JSON.stringify(settings));
@@ -49,11 +59,13 @@ const save = () => localStorage.setItem('airport-routes', JSON.stringify(setting
 const renderer = new THREE.WebGLRenderer({ canvas: $('view'), antialias: true });
 renderer.setClearColor('#0d0f12');
 renderer.autoClear = false;
-const camera = new THREE.PerspectiveCamera(25, 1, 0.1, 3000);
+// Degrees. From the side a very small angle from far away, so heights can be compared near and far
+const FAR_FOV = 25, SIDE_FOV = 6, STANDING_FOV = 65;
+const camera = new THREE.PerspectiveCamera(FAR_FOV, 1, 0.1, 3000);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.maxPolarAngle = Math.PI / 2;       // never below the ground, but exactly level is fine
 controls.minDistance = 4;
-controls.maxDistance = 600;
+controls.maxDistance = 4000;
 controls.enableDamping = true;
 controls.dampingFactor = 0.12;
 
@@ -224,6 +236,9 @@ async function load(keepTime = false) {
     applySettings();
     if (!$('axis').options.length) {
         showRunways(data.runways);
+        showHoldingPoints();
+        showCompass();
+        loadHome();
         chooseAxis();
         setView('angle', false);
     }
@@ -291,9 +306,15 @@ function build(data, since, until) {
     uniforms.chosen.value = chosen === undefined ? -1 : flights.findIndex(each => each.key === chosen);
 }
 
+/** Place in the scene, on the ground. */
+function toScene(lat, lon) {
+    return new THREE.Vector3((lon - airport[1]) * KM_PER_DEGREE * Math.cos(airport[0] * Math.PI / 180), 0,
+        -(lat - airport[0]) * KM_PER_DEGREE);
+}
+
 // --- Map on the ground -----------------------------------------------------
 
-const TILE_LEVELS = [9, 14];
+const TILE_LEVELS = [9, 16];
 const tiles = new Map();            // "z/x/y" -> mesh
 const textures = new THREE.TextureLoader().setCrossOrigin('anonymous');
 
@@ -386,8 +407,7 @@ function addLabel(className, text, place, align = '-50%, -50%') {
 }
 
 function showRunways(runways) {
-    const east = KM_PER_DEGREE * Math.cos(airport[0] * Math.PI / 180);
-    const place = ([lat, lon]) => new THREE.Vector3((lon - airport[1]) * east, 0, -(lat - airport[0]) * KM_PER_DEGREE);
+    const place = each => toScene(...each);
     const points = [];
     runways.forEach(({ names, ends }) => {
         const [a, b] = ends.map(place);
@@ -400,12 +420,32 @@ function showRunways(runways) {
             new THREE.LineBasicMaterial({ color: '#ffffff', depthTest: false })));
         [[names[0], a, b], [names[1], b, a]].forEach(([name, near, far]) => {
             const at = near.clone().add(near.clone().sub(far).normalize().multiplyScalar(0.5));
-            addLabel('runway', name, () => camera.position.distanceTo(controls.target) < 160 && at);
+            addLabel('runway', name, () => (standing || reach() < 160) && at);
         });
     });
     overlay.add(new THREE.Mesh(new THREE.BufferGeometry().setFromPoints(points),
         new THREE.MeshBasicMaterial({ color: '#ffffff', side: THREE.DoubleSide, depthTest: false })));
     $('axis').append(...Object.keys(runwayEnds).sort().map(name => h('option', {}, name)));
+}
+
+/** Names of the directions on the horizon, when standing somewhere. */
+function showCompass() {
+    ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'].forEach((name, i) => {
+        const angle = i * Math.PI / 4;
+        addLabel('compass', name, () => standing && new THREE.Vector3(
+            standing.at.x + 50 * Math.sin(angle), standing.up, standing.at.z - 50 * Math.cos(angle)), '-50%, 40%');
+    });
+}
+
+/** The antenna position only comes from the receiver computer, and is not shown on the map. */
+async function loadHome() {
+    try {
+        const { receiver } = await (await fetch('/api/adsb/config')).json();
+        $('stand-home').hidden = !receiver;
+        $('stand-home').onclick = () => stand('at home', toScene(receiver.lat, receiver.lon), EYES_AT_HOME, new THREE.Vector3());
+    } catch (error) {
+        console.error(error);
+    }
 }
 
 /** Look along the runway with the most landings, until the user chooses another one. */
@@ -414,6 +454,29 @@ function chooseAxis() {
     const landings = name => flights.filter(each => each.type === 0 && RUNWAYS[each.runway] === name).length;
     $('axis').value = Object.keys(runwayEnds).reduce((best, name) => landings(name) > landings(best) ? name : best);
 }
+
+const fixes = new THREE.Group();    // scaled to the stretched height
+
+/** A line above each holding point, bright between the levels where aircraft wait. */
+function showHoldingPoints() {
+    const line = (points, opacity) => new THREE.Line(new THREE.BufferGeometry().setFromPoints(points),
+        new THREE.LineBasicMaterial({ color: '#ffd866', transparent: true, opacity, depthTest: false }));
+    HOLDING_POINTS.forEach(([name, lat, lon, low, high]) => {
+        const at = feet => toScene(lat, lon).setY(feet * FOOT);
+        fixes.add(line([at(0), at(low)], 0.3), line([at(low), at(high)], 0.9));
+        addLabel('fix', `${name} ${number(low)}–${number(high)} ft`, () => {
+            const top = at(high);
+            return settings.fixes && top.setY(top.y * stretch());
+        }, '-50%, -110%');
+    });
+    overlay.add(fixes);
+}
+
+// The point everything turns around, shown while moving
+const pivot = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(
+    Array.from({ length: 48 }, (_, i) => new THREE.Vector3(Math.cos(i * Math.PI / 24), 0, Math.sin(i * Math.PI / 24)))),
+new THREE.LineBasicMaterial({ color: '#ffffff', depthTest: false }));
+overlay.add(pivot);
 
 // Level lines through the point the camera turns around, so that heights there can be read
 const SCALE_LINES = 12;
@@ -426,13 +489,13 @@ const scalePlaces = Array.from({ length: SCALE_LINES }, () => ({ at: new THREE.V
 const scaleLabels = scalePlaces.map(place => addLabel('height', '', () => place.shown && place.at, '0, -100%'));
 
 function updateScale() {
-    const level = Math.min(1, Math.max(0, (controls.getPolarAngle() * 180 / Math.PI - 60) / 15));
-    scale.visible = level > 0;
+    const level = standing ? 0 : Math.min(1, Math.max(0, (controls.getPolarAngle() * 180 / Math.PI - 60) / 15));
+    scale.visible = level > 0 && !standing;
     scale.material.opacity = 0.35 * level;
     const distance = camera.position.distanceTo(controls.target);
     const halfHeight = distance * Math.tan(camera.fov * Math.PI / 360);
     const pixel = 2 * halfHeight / renderer.domElement.clientHeight;
-    const perFoot = FOOT * settings.stretch;
+    const perFoot = FOOT * stretch();
     const step = [500, 1000, 2000, 5000, 10000, 20000].find(feet => feet * perFoot / pixel > 42) || 50000;
     const right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
     const half = halfHeight * camera.aspect;
@@ -472,27 +535,95 @@ function updateLabels() {
 
 let journey = null;
 
+let standing = null;                // { at, up, bearing, pitch, name } when looking around from one place
+const stretch = () => standing ? 1 : settings.stretch;
+const halfAngle = fov => Math.tan(fov * Math.PI / 360);
+/** Distance from which the usual angle would show as much as the camera does now. */
+const reach = () => camera.position.distanceTo(controls.target) * halfAngle(camera.fov) / halfAngle(FAR_FOV);
+
+/** Look around from a place on the map; bearing and pitch in degrees. */
+function stand(name, place, up, towards) {
+    const bearing = Math.atan2(towards.x - place.x, place.z - towards.z) * 180 / Math.PI;
+    standing = { at: place.clone().setY(0), up, bearing, pitch: 10, name };
+    journey = null;
+    controls.enabled = false;
+    camera.fov = STANDING_FOV;
+    applySettings();
+}
+
+function stopStanding() {
+    if (!standing) return false;
+    standing = null;
+    controls.enabled = true;
+    camera.fov = FAR_FOV;
+    applySettings();
+    return true;
+}
+
+const keys = new Set();
+const KEYS = { ArrowUp: [0, 1], ArrowDown: [0, -1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] };
+
+/** Move over the map with the arrow keys, in the direction of view. */
+function walk(elapsed) {
+    if (!keys.size) return;
+    const [right, ahead] = [...keys].reduce((sum, key) => [sum[0] + KEYS[key][0], sum[1] + KEYS[key][1]], [0, 0]);
+    const angle = standing ? standing.bearing * Math.PI / 180 : -controls.getAzimuthalAngle();
+    const speed = elapsed * (standing ? 1 : reach() * 0.4);
+    const step = new THREE.Vector3(Math.sin(angle) * ahead + Math.cos(angle) * right, 0,
+        -Math.cos(angle) * ahead + Math.sin(angle) * right).multiplyScalar(speed);
+    const from = standing ? standing.at : controls.target;
+    const to = from.clone().add(step);
+    if (Math.hypot(to.x, to.z) > RADIUS) return;
+    journey = null;
+    from.copy(to);
+    if (!standing) camera.position.add(step);
+    else if (standing.name !== 'on the map') {
+        Object.assign(standing, { name: 'on the map', up: EYES_AT_HOME });
+        showNote();
+    }
+    dirty = true;
+}
+
+/** Place on the ground under a point of the page, or null for the sky. */
+function groundAt(x, y) {
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(new THREE.Vector2(x / innerWidth * 2 - 1, 1 - y / innerHeight * 2), camera);
+    const at = ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), new THREE.Vector3());
+    return at && Math.hypot(at.x, at.z) <= RADIUS ? at : null;
+}
+
+/** Turn around another place, seen from the same direction. */
+function turnAround(target) {
+    const now = new THREE.Spherical().setFromVector3(camera.position.clone().sub(controls.target));
+    journey = { began: performance.now(), length: 700, now, then: now.clone(), from: controls.target.clone(), target,
+        fovs: [camera.fov, camera.fov] };
+    draw();
+}
+
 /** Direction from the airport to the camera: compass bearing and degrees above the horizon. */
 function setView(name, smooth = true) {
     const runway = runwayEnds[$('axis').value];
     if (!runway) return;
+    if (stopStanding()) smooth = false;
     const landing = runway.to.clone().sub(runway.from).normalize();
     const bearing = Math.atan2(landing.x, -landing.z) * 180 / Math.PI;
     const view = {
         top: { bearing: 180, above: 89.9, distance: 190, target: [0, 0, 0] },
         angle: { bearing: 205, above: 32, distance: 170, target: [0, 2, 0] },
-        side: { bearing: bearing + 90, above: 0, distance: 130, target: [0, 15, 0] },
+        side: { bearing: bearing + 90, above: 0, distance: 130, fov: SIDE_FOV, target: [0, 15, 0] },
         along: { bearing: bearing + 180, above: 5, distance: 50, target: [runway.from.x, 0.5 * settings.stretch, runway.from.z] }
     }[name];
     // A narrow window needs more distance for the same width
-    const distance = view.distance * Math.max(1, 1.5 / camera.aspect);
+    const fov = view.fov ?? FAR_FOV;
+    const distance = view.distance * Math.max(1, 1.5 / camera.aspect) * halfAngle(FAR_FOV) / halfAngle(fov);
     const offset = new THREE.Vector3().setFromSphericalCoords(distance,
         (90 - view.above) * Math.PI / 180, (180 - view.bearing) * Math.PI / 180);
     const target = new THREE.Vector3(...view.target);
     const now = new THREE.Spherical().setFromVector3(camera.position.clone().sub(controls.target));
     const then = new THREE.Spherical().setFromVector3(offset);
     then.theta = now.theta + Math.atan2(Math.sin(then.theta - now.theta), Math.cos(then.theta - now.theta));
-    journey = { began: performance.now(), length: smooth ? 900 : 0, now, then, from: controls.target.clone(), target };
+    journey = { began: performance.now(), length: smooth ? 900 : 0, now, then, from: controls.target.clone(), target,
+        fovs: [camera.fov, fov] };
     draw();
 }
 
@@ -502,7 +633,12 @@ function travel(time) {
     const smooth = part * part * (3 - 2 * part);
     const mix = name => journey.now[name] + (journey.then[name] - journey.now[name]) * smooth;
     controls.target.lerpVectors(journey.from, journey.target, smooth);
-    camera.position.setFromSphericalCoords(mix('radius'), Math.max(mix('phi'), 0.001), mix('theta')).add(controls.target);
+    // What is in view changes evenly, whatever the angle
+    const [before, after] = journey.fovs;
+    camera.fov = before + (after - before) * smooth;
+    const size = journey.now.radius * halfAngle(before)
+        + (journey.then.radius * halfAngle(after) - journey.now.radius * halfAngle(before)) * smooth;
+    camera.position.setFromSphericalCoords(size / halfAngle(camera.fov), Math.max(mix('phi'), 0.001), mix('theta')).add(controls.target);
     if (part === 1) journey = null;
     dirty = true;
 }
@@ -510,6 +646,7 @@ function travel(time) {
 // --- Drawing ---------------------------------------------------------------
 
 let dirty = true;
+let dragging = false;
 let moment = 1;                     // unix time up to which flights are shown
 let playing = false;
 let speed = 1;
@@ -522,8 +659,11 @@ function frame(time) {
     requestAnimationFrame(frame);
     const elapsed = Math.min(time - previous, 100) / 1000;
     previous = time;
-    travel(time);
-    controls.update();
+    walk(elapsed);
+    if (!standing) {
+        travel(time);
+        controls.update();
+    }
     if (playing) {
         moment += elapsed * speed * (end - start) / PLAY_SECONDS;
         if (moment >= end) {
@@ -536,16 +676,25 @@ function frame(time) {
     dirty = false;
     showTime();
     const distance = camera.position.distanceTo(controls.target);
-    camera.near = distance / 100;
-    camera.far = distance + 1000;
+    if (standing) {
+        camera.position.copy(standing.at).setY(standing.up);
+        camera.rotation.set(standing.pitch * Math.PI / 180, -standing.bearing * Math.PI / 180, 0, 'YXZ');
+    }
+    camera.near = standing ? 0.002 : distance / 100;
+    camera.far = standing ? 500 : distance + 1000;
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
     uniforms.now.value = moment >= end ? 1e9 : moment - segments.since;
     uniforms.trail.value = moment >= end ? 0 : Math.max(60, (end - start) / PLAY_SECONDS * speed * 0.35);
     // Seen level, the map is a line; anything else would only be in the way
-    const level = controls.getPolarAngle() > 89 * Math.PI / 180;
+    const level = !standing && controls.getPolarAngle() > 89 * Math.PI / 180;
     ground.visible = !level;
-    shadowLines.visible = settings.shadow && !level;
+    shadowLines.visible = settings.shadow && !level && !standing;
+    fixes.visible = settings.fixes;
+    fixes.scale.y = stretch();
+    pivot.visible = !standing && !level && (dragging || Boolean(journey) || keys.size > 0);
+    pivot.position.set(controls.target.x, 0, controls.target.z);
+    pivot.scale.setScalar(reach() * 0.008);
     updateScale();
     updateTilesSoon();
     updateLabels();
@@ -594,9 +743,9 @@ function applySettings() {
     $('dates').hidden = settings.period !== 'custom';
     setText($('ceiling-text'), settings.ceiling >= 25000 ? 'all heights' : `${number(settings.ceiling)} ft`);
     setText($('stretch-text'), String(settings.stretch));
-    setText($('note'), settings.stretch > 1 ? `Heights are drawn ${settings.stretch}× too large` : 'Heights are to scale');
+    showNote();
 
-    uniforms.stretch.value = settings.stretch;
+    uniforms.stretch.value = stretch();
     uniforms.ceiling.value = settings.ceiling >= 25000 ? 1e6 : settings.ceiling * FOOT;
     uniforms.kinds.value = [settings.arrivals, settings.departures, settings.holds].map(Number);
     uniforms.runways.value = RUNWAYS.map(name => Number(!settings.hidden.includes(name)));
@@ -605,6 +754,11 @@ function applySettings() {
     uniforms.strength.value = Math.min(0.9, 3 / Math.sqrt(Math.max(flights.length, 1))) * 2 ** settings.brightness;
     showLegend();
     draw();
+}
+
+function showNote() {
+    setText($('note'), standing ? `Standing ${standing.name}, heights to scale`
+        : settings.stretch > 1 ? `Heights are drawn ${settings.stretch}× too large` : 'Heights are to scale');
 }
 
 function showCounts(data) {
@@ -677,8 +831,9 @@ function pick(x, y) {
     const { from, to, times, kind, flight, count } = segments;
     const { kinds: { value: kinds }, runways: { value: runways }, now: { value: now }, ceiling: { value: ceiling } } = uniforms;
     let best = null, nearest = 64;
+    const up = stretch();
     const project = (array, i) => {
-        const [a, b, c] = [array[i], array[i + 1] * settings.stretch, array[i + 2]];
+        const [a, b, c] = [array[i], array[i + 1] * up, array[i + 2]];
         const w = matrix[3] * a + matrix[7] * b + matrix[11] * c + matrix[15];
         return w < 0.05 ? null : [
             ((matrix[0] * a + matrix[4] * b + matrix[8] * c + matrix[12]) / w + 1) / 2 * innerWidth,
@@ -732,6 +887,43 @@ function hover(event) {
 
 // --- Controls --------------------------------------------------------------
 
+/** Look around and zoom when standing somewhere; OrbitControls does the rest. */
+function bindLooking(canvas) {
+    const fingers = new Map();
+    const spread = () => {
+        const [a, b] = [...fingers.values()];
+        return Math.hypot(a[0] - b[0], a[1] - b[1]);
+    };
+    const zoom = factor => {
+        camera.fov = Math.min(90, Math.max(4, camera.fov * factor));
+        draw();
+    };
+    canvas.addEventListener('pointerdown', event => {
+        if (!standing) return;
+        fingers.set(event.pointerId, [event.clientX, event.clientY]);
+        canvas.setPointerCapture(event.pointerId);
+    });
+    canvas.addEventListener('pointermove', event => {
+        const last = fingers.get(event.pointerId);
+        if (!last) return;
+        const before = fingers.size === 2 && spread();
+        fingers.set(event.pointerId, [event.clientX, event.clientY]);
+        if (!standing) return;
+        if (before) return zoom(before / Math.max(spread(), 1));
+        const degrees = camera.fov / innerHeight;
+        standing.bearing -= (event.clientX - last[0]) * degrees;
+        standing.pitch = Math.min(89, Math.max(-89, standing.pitch + (event.clientY - last[1]) * degrees));
+        draw();
+    });
+    ['pointerup', 'pointercancel'].forEach(name =>
+        canvas.addEventListener(name, event => fingers.delete(event.pointerId)));
+    canvas.addEventListener('wheel', event => {
+        if (!standing) return;
+        event.preventDefault();
+        zoom(1.001 ** Math.min(300, Math.max(-300, event.deltaY)));
+    }, { passive: false });
+}
+
 function bind() {
     document.querySelectorAll('[data-setting]').forEach(input => {
         input.oninput = () => {
@@ -756,6 +948,18 @@ function bind() {
     $('axis').onchange = () => {
         axisChosen = true;
         setView('along');
+    };
+    $('stand-tower').onclick = () => {
+        // Towards the aircraft that are about to land
+        const { from, to } = runwayEnds[$('axis').value];
+        stand('in the control tower', toScene(TOWER.lat, TOWER.lon), TOWER.up,
+            from.clone().add(from.clone().sub(to).multiplyScalar(3)));
+    };
+    $('stand-here').onclick = () => {
+        if (standing) return;
+        const place = controls.target.clone();
+        const ahead = new THREE.Vector3(-Math.sin(controls.getAzimuthalAngle()), 0, -Math.cos(controls.getAzimuthalAngle()));
+        stand('on the map', place, EYES_AT_HOME, place.clone().add(ahead));
     };
     $('play').onclick = () => {
         if (!playing && moment >= end) moment = start;
@@ -783,7 +987,22 @@ function bind() {
     const canvas = renderer.domElement;
     let pressed = null;
     controls.addEventListener('change', draw);
-    controls.addEventListener('start', () => { journey = null; });
+    controls.addEventListener('start', () => { journey = null; dragging = true; });
+    controls.addEventListener('end', () => { dragging = false; draw(); });
+    canvas.addEventListener('dblclick', event => {
+        const at = groundAt(event.clientX, event.clientY);
+        if (!at) return;
+        if (standing) stand('on the map', at, EYES_AT_HOME, at.clone().add(at.clone().sub(standing.at)));
+        else turnAround(at);
+    });
+    bindLooking(canvas);
+    addEventListener('keydown', event => {
+        if (!KEYS[event.key] || event.target.closest('input, select')) return;
+        event.preventDefault();
+        keys.add(event.key);
+    });
+    addEventListener('keyup', event => { if (keys.delete(event.key)) draw(); });
+    addEventListener('blur', () => keys.clear());
     canvas.addEventListener('pointermove', hover);
     canvas.addEventListener('pointerleave', () => { clearTimeout(hoverTimer); $('tip').hidden = true; });
     canvas.addEventListener('pointerdown', event => { pressed = [event.clientX, event.clientY]; });
