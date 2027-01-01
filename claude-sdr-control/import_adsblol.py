@@ -7,7 +7,8 @@ Fill the routes around Brussels Airport with days from the adsb.lol archive.
 
 A day is read from https://github.com/adsblol/globe_history_2026 (one repository
 per year), about 2.7 GB, and appears there the next morning. Nothing of it is
-kept except the flights to and from the airport and the air pressure. The data
+kept except the flights to and from the airport and the air pressure. With
+--copy FOLDER days are read from an own copy, made with adsblol-mirror. The data
 is from adsb.lol under the Open Database License (ODbL) 1.0.
 """
 
@@ -23,6 +24,7 @@ import time
 import urllib.error
 import urllib.request
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 from typing import Iterator, List, Optional, Tuple
 
 from src.claude_sdr.adsb_history import FLIGHT_GAP
@@ -110,6 +112,22 @@ class RemoteFile(io.RawIOBase):
         self._at = self.position
 
 
+def open_copy(request, timeout):
+    """Like urlopen, for a file of an own copy."""
+    stream = open(request.full_url.removeprefix('copy:'), 'rb')
+    stream.seek(int(request.get_header('Range')[6:-1]))
+    return stream
+
+
+def find_copy(copy: Path, day: date) -> Optional[RemoteFile]:
+    """A complete day in a copy made by adsblol-mirror."""
+    folder = copy / str(day.year) / day.isoformat()
+    if not (folder / 'SHA256SUMS').exists():
+        return None
+    return RemoteFile([(f'copy:{path}', path.stat().st_size) for path in sorted(folder.glob('*.tar*'))
+                       if path.suffix != '.part'], open_copy)
+
+
 def find_release(day: date) -> List[Tuple[str, int]]:
     """Files of a day; the second server is the spare for when the first was down."""
     found = []
@@ -183,15 +201,15 @@ def store(session_factory, day: date, rows: List[ADSBNetworkTrack], pressure: Pr
         db.commit()
 
 
-def import_day(session_factory, day: date):
-    file = RemoteFile(find_release(day))
+def import_day(session_factory, day: date, copy: Optional[Path] = None):
+    file = (copy and find_copy(copy, day)) or RemoteFile(find_release(day))
     began = shown = time.monotonic()
 
     def progress():
         nonlocal shown
         if time.monotonic() - shown >= 30:
             shown = time.monotonic()
-            print(f'{day}: {file.position / file.size:.0%}, {file.received / 1e9:.2f} GB received', flush=True)
+            print(f'{day}: {file.position / file.size:.0%}, {file.received / 1e9:.2f} GB read', flush=True)
 
     pressure = Pressure()
     rows = read_archive(io.BufferedReader(file, 1 << 18), pressure, progress)
@@ -220,6 +238,7 @@ def main():
     parser.add_argument('first', type=date.fromisoformat, nargs='?', help='day as YYYY-MM-DD')
     parser.add_argument('last', type=date.fromisoformat, nargs='?', help='last day, when more than one')
     parser.add_argument('--missing', type=int, metavar='DAYS', help='the last days, as far as not imported yet')
+    parser.add_argument('--copy', type=Path, metavar='FOLDER', help='own copy to use for the days that are in it')
     parser.add_argument('--log', help='write to the end of this file instead of the screen')
     options = parser.parse_args()
     if (options.first is None) == (options.missing is None):
@@ -237,7 +256,7 @@ def main():
     failed = False
     for day in days:
         try:
-            import_day(session_factory, day)
+            import_day(session_factory, day, options.copy)
         except (LookupError, OSError, tarfile.TarError) as e:
             print(f'{day}: {e}', file=sys.stderr, flush=True)
             failed = True

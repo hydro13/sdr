@@ -55,6 +55,17 @@ class Server:
         return archive.RemoteFile([(name, len(data)) for name, data in self.files.items()], self)
 
 
+def test_own_copy(tmp_path):
+    data = make_tar()
+    folder = tmp_path / '2026' / '2026-12-30'
+    folder.mkdir(parents=True)
+    (folder / 'day.tar.aa').write_bytes(data[:30000])
+    (folder / 'day.tar.ab').write_bytes(data[30000:])
+    assert archive.find_copy(tmp_path, DAY) is None       # not complete yet
+    (folder / 'SHA256SUMS').write_text('')
+    assert archive.find_copy(tmp_path, DAY).read() == data
+
+
 def test_read_and_store(factory, monkeypatch):  # noqa: F811
     monkeypatch.setattr(archive.time, 'sleep', lambda seconds: None)
     data = make_tar()

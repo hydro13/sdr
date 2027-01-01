@@ -1,0 +1,20 @@
+# adsblol-mirror
+
+Keeps an own copy of the [adsb.lol](https://www.adsb.lol) archive: the positions of all aircraft in the world that its receivers heard, one folder per day, in the original files. Stands alone and needs only Python 3.9 or newer.
+
+```
+python mirror_adsblol.py E:/adsblol 2026-01-01 2026-12-31
+```
+
+- About 3.5 GB per day in 2026, so about 1.3 TB for the whole year. The archive starts in February 2023; the first months have other file names and are not supported yet.
+- Newest day first, one file at a time. `--max-mbit 200` keeps the connection usable for others.
+- Every file is checked against the SHA-256 that GitHub gives. Run the same command again after an interruption: it goes on where it was.
+- A day is complete when its folder has a file `SHA256SUMS`. The program stops when less than 20 GB would be left free.
+
+Result: `E:/adsblol/2026/2026-12-30/v2026.12.30-planes-readsb-prod-0.tar.aa`, `.ab`, and so on. The pieces of a day are one tar archive; `README.txt` on the disk says how to unpack it.
+
+`claude-sdr-control/import_adsblol.py --copy E:/adsblol` uses the copy for the airport routes.
+
+## License of the data
+
+[Open Database License (ODbL) 1.0](https://opendatacommons.org/licenses/odbl/1-0/). You may keep and use it. Name adsb.lol when you publish something made with it, and share a changed version of the data under the same license.
