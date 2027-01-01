@@ -85,6 +85,7 @@ class ADSBDecoder(BaseDecoder):
     default_sample_rate = 4e6
     default_lna_gain = 40
     default_vga_gain = 40
+    batch_samples = 131072         # one USB transfer, 33 ms: aircraft show up sooner
 
     # Pulses must average this many times the quiet parts of the preamble.
     # Kept low for weak signals; the CRC rejects false detections.
@@ -95,6 +96,8 @@ class ADSBDecoder(BaseDecoder):
         self.messages_decoded = 0
         self.crc_failures = 0
         self.positions_decoded = 0
+        self._tail = np.empty(0, dtype=np.complex64)   # end of the previous block
+        self._tail_busy = 0                            # samples of it already decoded
         self.receiver_position = receiver_position_from_env()
         self.positions = PositionTracker(self.receiver_position) if PYMODES_AVAILABLE else None
 
@@ -111,21 +114,38 @@ class ADSBDecoder(BaseDecoder):
 
     def _decode_block(self, iq_samples: np.ndarray, received_at: float) -> List[str]:
         """Decode one block of samples; received_at is in seconds."""
+        # A message can be cut in two by the end of a block. Decode the part
+        # that was too short to search again, together with the next block.
+        block = np.concatenate((self._tail, iq_samples))
+        started_at = received_at - len(block) / self.sample_rate
+        half = self._half_bit_samples()
+        message_samples = MESSAGE_HALF_BITS * half
+
         lines = []
-        for sample, hex_msg in self._detect_messages(iq_samples):
-            line = self._decode_message(hex_msg, received_at + sample / self.sample_rate)
+        busy_until = self._tail_busy
+        for sample, hex_msg in self._detect_messages(block, busy_until):
+            busy_until = sample + message_samples
+            line = self._decode_message(hex_msg, started_at + sample / self.sample_rate)
             if line:
                 lines.append(line)
+
+        keep = min(len(block), message_samples - 1)
+        self._tail = block[len(block) - keep:].copy()
+        self._tail_busy = max(0, busy_until - (len(block) - keep))
         return lines
 
-    def _detect_messages(self, iq_samples: np.ndarray) -> List[Tuple[int, str]]:
+    def _half_bit_samples(self) -> int:
+        return max(1, round(self.sample_rate / 2e6))  # samples per 0.5 µs
+
+    def _detect_messages(self, iq_samples: np.ndarray, next_free: int = 0) -> List[Tuple[int, str]]:
         """
         Find valid extended squitters. Returns (start sample, hex message).
+        Messages starting before sample next_free are skipped.
 
         Every sample is tried as a message start, using array operations
         because a Python loop cannot keep up with the sample rate.
         """
-        half = max(1, round(self.sample_rate / 2e6))  # samples per 0.5 µs
+        half = self._half_bit_samples()
         if len(iq_samples) < MESSAGE_HALF_BITS * half:
             return []
 
@@ -160,7 +180,6 @@ class ADSBDecoder(BaseDecoder):
         self.crc_failures += int(np.count_nonzero(~valid))
 
         messages = []
-        next_free = 0
         for start, message_bits in zip(found[valid], bits[valid]):
             if start < next_free:
                 continue  # same message, detected one sample later

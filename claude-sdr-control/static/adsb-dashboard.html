@@ -275,7 +275,7 @@
                             </tr>
                         </thead>
                         <tbody id="aircraft-tbody">
-                            <tr>
+                            <tr id="empty-row">
                                 <td colspan="8" style="text-align: center; color: #888;">
                                     Waiting for data...
                                 </td>
@@ -318,6 +318,10 @@
                 attribution: '&copy; OpenStreetMap contributors',
                 maxZoom: 18
             }).addTo(map);
+
+            // Leaflet animates the markers itself while zooming
+            map.on('zoomstart', () => { zooming = true; });
+            map.on('zoomend', () => { zooming = false; });
 
             console.log('[OK] Map initialized');
         }
@@ -365,6 +369,9 @@
             };
         }
 
+        const emptyRow = document.getElementById('empty-row');
+        const emptyCell = emptyRow.cells[0];
+
         function updateDashboard(data) {
             const dataHash = JSON.stringify(data.aircraft.map(ac => ({
                 icao: ac.icao,
@@ -386,61 +393,196 @@
             const now = new Date();
             document.getElementById('last-update').textContent = now.toLocaleTimeString();
 
-            const tbody = document.getElementById('aircraft-tbody');
-            tbody.innerHTML = '';
+            updateTable(data.aircraft);
 
-            if (data.aircraft.length === 0) {
-                tbody.innerHTML = '<tr><td colspan="8" style="text-align: center; color: #888;">No aircraft detected yet...</td></tr>';
-            } else {
-                data.aircraft.forEach(ac => {
-                    const row = tbody.insertRow();
-                    const isReplaying = activeReplays.hasOwnProperty(ac.icao);
-
-                    row.innerHTML = `
-                        <td><input type="checkbox" class="replay-checkbox" data-icao="${ac.icao}" onchange="toggleReplay('${ac.icao}', this.checked)" ${isReplaying ? 'checked' : ''}></td>
-                        <td>${ac.icao}</td>
-                        <td>${ac.callsign || '-'}</td>
-                        <td class="altitude">${ac.altitude || '-'}</td>
-                        <td class="speed">${ac.speed || '-'}</td>
-                        <td class="heading">${ac.heading || '-'}°</td>
-                        <td>${ac.latitude && ac.longitude ? `${ac.latitude.toFixed(4)}, ${ac.longitude.toFixed(4)}` : '-'}</td>
-                        <td>${ac.frames}</td>
-                    `;
-
-                    if (map && ac.latitude && ac.longitude && currentMode === 'live') {
-                        const key = ac.icao;
-                        const pos = [ac.latitude, ac.longitude];
-
-                        if (aircraftMarkers[key]) {
-                            aircraftMarkers[key].setLatLng(pos);
-                            aircraftMarkers[key].setIcon(getAircraftIcon(ac.heading || 0));
-                            aircraftMarkers[key].setPopupContent(getPopupContent(ac));
-                        } else {
-                            const marker = L.marker(pos, { icon: getAircraftIcon(ac.heading || 0) })
-                                .addTo(map)
-                                .bindPopup(getPopupContent(ac));
-                            aircraftMarkers[key] = marker;
-                        }
-                    }
-                });
-
-                if (map && currentMode === 'live') {
-                    const currentIcaos = new Set(data.aircraft.map(ac => ac.icao));
-                    Object.keys(aircraftMarkers).forEach(icao => {
-                        if (!currentIcaos.has(icao)) {
-                            map.removeLayer(aircraftMarkers[icao]);
-                            delete aircraftMarkers[icao];
-                        }
-                    });
-                }
+            if (map && currentMode === 'live') {
+                updateMarkers(data.aircraft);
             }
+        }
+
+        // Rows are kept and only changed cells are written. Updates arrive many
+        // times per second; rebuilding the table would swallow clicks.
+        const tableRows = {};
+
+        function updateTable(aircraft) {
+            const tbody = document.getElementById('aircraft-tbody');
+            const listed = new Set(aircraft.map(ac => ac.icao));
+
+            Object.keys(tableRows).forEach(icao => {
+                if (!listed.has(icao)) {
+                    tableRows[icao].row.remove();
+                    delete tableRows[icao];
+                }
+            });
+
+            if (aircraft.length === 0) {
+                setText(emptyCell, 'No aircraft detected yet...');
+                if (!emptyRow.isConnected) tbody.append(emptyRow);
+                return;
+            }
+            emptyRow.remove();
+
+            aircraft.forEach(ac => {
+                const entry = tableRows[ac.icao] || addTableRow(tbody, ac.icao);
+                const values = [
+                    ac.icao,
+                    ac.callsign || '-',
+                    ac.altitude ?? '-',
+                    ac.speed ?? '-',
+                    ac.heading != null ? `${ac.heading}°` : '-',
+                    hasPosition(ac) ? `${ac.latitude.toFixed(4)}, ${ac.longitude.toFixed(4)}` : '-',
+                    ac.frames
+                ];
+                values.forEach((value, i) => setText(entry.cells[i], value));
+                entry.checkbox.checked = activeReplays.hasOwnProperty(ac.icao);
+            });
+        }
+
+        function addTableRow(tbody, icao) {
+            const row = tbody.insertRow(0);      // newest aircraft on top
+            const checkbox = document.createElement('input');
+            checkbox.type = 'checkbox';
+            checkbox.className = 'replay-checkbox';
+            checkbox.dataset.icao = icao;
+            checkbox.onchange = () => toggleReplay(icao, checkbox.checked);
+            row.insertCell().append(checkbox);
+            const cells = ['', '', 'altitude', 'speed', 'heading', '', ''].map(name => {
+                const cell = row.insertCell();
+                cell.className = name;
+                return cell;
+            });
+            return tableRows[icao] = { row, checkbox, cells };
+        }
+
+        function setText(element, value) {
+            const text = String(value);
+            if (element.textContent !== text) element.textContent = text;
+        }
+
+        function hasPosition(ac) {
+            return ac.latitude != null && ac.longitude != null;
+        }
+
+        // --- Smooth movement -------------------------------------------------
+        // Between two received positions an aircraft is moved along its heading
+        // at its ground speed. When a new position differs from that estimate,
+        // the difference fades out instead of making the marker jump.
+        const MAX_ESTIMATE_SECONDS = 30;     // then the marker waits, faded
+        const CORRECTION_SECONDS = 0.5;      // time constant of the fade-out
+        const MAX_CORRECTION_METERS = 3000;  // larger differences do jump
+        const METERS_PER_DEGREE = 111195;
+        const KNOT = 0.514444;               // m/s
+
+        const flights = {};                  // icao -> latest position and motion
+        let zooming = false;
+
+        function updateMarkers(aircraft) {
+            const now = performance.now() / 1000;
+            const listed = new Set(aircraft.map(ac => ac.icao));
+
+            aircraft.filter(hasPosition).forEach(ac => {
+                updateFlight(ac, now);
+
+                const popup = getPopupContent(ac);
+                let marker = aircraftMarkers[ac.icao];
+                if (!marker) {
+                    marker = aircraftMarkers[ac.icao] = L.marker([ac.latitude, ac.longitude], { icon: getAircraftIcon(ac.heading || 0) })
+                        .addTo(map)
+                        .bindPopup(popup);
+                } else if (marker.getPopup().getContent() !== popup) {
+                    marker.setPopupContent(popup);
+                }
+            });
+
+            Object.keys(aircraftMarkers).forEach(icao => {
+                if (!listed.has(icao)) {
+                    map.removeLayer(aircraftMarkers[icao]);
+                    delete aircraftMarkers[icao];
+                }
+            });
+            Object.keys(flights).forEach(icao => {
+                if (!listed.has(icao)) delete flights[icao];
+            });
+        }
+
+        function updateFlight(ac, now) {
+            const old = flights[ac.icao];
+            const moving = ac.position_age != null && ac.speed != null && ac.heading != null;
+            const flight = {
+                lat: ac.latitude,
+                lon: ac.longitude,
+                time: now - (ac.position_age || 0),
+                speed: moving ? ac.speed * KNOT : 0,
+                heading: ac.heading || 0,
+                live: ac.position_age != null,
+                offset: [0, 0],
+                offsetTime: now
+            };
+            if (old) {
+                const samePosition = old.lat === flight.lat && old.lon === flight.lon;
+                // The age arrives with varying network delay; the smallest delay is the best estimate
+                if (samePosition && Math.abs(old.time - flight.time) < 1) {
+                    flight.time = Math.min(old.time, flight.time);
+                }
+                if (samePosition && old.time === flight.time
+                    && old.speed === flight.speed && old.heading === flight.heading) {
+                    return;
+                }
+                const shown = flightPosition(old, now);
+                const estimate = flightPosition(flight, now);
+                const offset = [shown[0] - estimate[0], shown[1] - estimate[1]];
+                const meters = METERS_PER_DEGREE * Math.hypot(
+                    offset[0], offset[1] * Math.cos(flight.lat * Math.PI / 180));
+                if (meters <= MAX_CORRECTION_METERS) flight.offset = offset;
+            }
+            flights[ac.icao] = flight;
+        }
+
+        // Estimated [lat, lon] at time now (in seconds)
+        function flightPosition(flight, now) {
+            const seconds = Math.min(Math.max(now - flight.time, 0), MAX_ESTIMATE_SECONDS);
+            const degrees = flight.speed * seconds / METERS_PER_DEGREE;
+            const heading = flight.heading * Math.PI / 180;
+            const fade = Math.exp(-(now - flight.offsetTime) / CORRECTION_SECONDS);
+            return [
+                flight.lat + degrees * Math.cos(heading) + flight.offset[0] * fade,
+                flight.lon + degrees * Math.sin(heading) / Math.cos(flight.lat * Math.PI / 180)
+                    + flight.offset[1] * fade
+            ];
+        }
+
+        function moveMarkers() {
+            requestAnimationFrame(moveMarkers);
+            if (!map || zooming || currentMode !== 'live') return;
+            const now = performance.now() / 1000;
+
+            Object.keys(flights).forEach(icao => {
+                const marker = aircraftMarkers[icao];
+                if (!marker || activeReplays.hasOwnProperty(icao)) return;
+                const flight = flights[icao];
+                const position = L.latLng(flightPosition(flight, now));
+                marker.setLatLng(position);
+
+                // Leaflet rounds to whole pixels; the icon itself makes up the
+                // rest, otherwise slow markers visibly step
+                const exact = map.project(position).subtract(map.getPixelOrigin());
+                const rest = exact.subtract(exact.round());
+                const icon = marker.getElement()?.querySelector('svg');
+                if (icon) {
+                    icon.style.transform =
+                        `translate(${rest.x.toFixed(2)}px, ${rest.y.toFixed(2)}px) rotate(${flight.heading}deg)`;
+                }
+                const lost = flight.live && now - flight.time > MAX_ESTIMATE_SECONDS;
+                const opacity = lost ? 0.4 : 1;
+                if (marker.options.opacity !== opacity) marker.setOpacity(opacity);
+            });
         }
 
         function getPopupContent(aircraft) {
             let content = `<b>ICAO: ${aircraft.icao}</b><br>`;
             if (aircraft.callsign) content += `Callsign: ${aircraft.callsign}<br>`;
-            if (aircraft.altitude) content += `Altitude: ${aircraft.altitude} ft<br>`;
-            if (aircraft.speed) content += `Speed: ${aircraft.speed} kt<br>`;
+            if (aircraft.altitude != null) content += `Altitude: ${aircraft.altitude} ft<br>`;
+            if (aircraft.speed != null) content += `Speed: ${aircraft.speed} kt<br>`;
             if (aircraft.heading !== null) content += `Heading: ${aircraft.heading}°<br>`;
             content += `Frames: ${aircraft.frames}`;
             return content;
@@ -514,6 +656,7 @@
                         Object.values(aircraftMarkers).forEach(marker => map.removeLayer(marker));
                     }
                     aircraftMarkers = {};
+                    Object.keys(flights).forEach(icao => delete flights[icao]);
 
                     console.log('[OK] Aircraft data cleared');
                 } catch (error) {
@@ -541,6 +684,8 @@
         let activeReplays = {};
         let animationFrame = null;
         let currentMode = 'replay';
+
+        requestAnimationFrame(moveMarkers);
 
         function cycleSpeed() {
             if (playbackSpeed === 1) playbackSpeed = 5;

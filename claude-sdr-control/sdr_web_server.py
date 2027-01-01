@@ -23,6 +23,7 @@ import traceback
 import subprocess
 import psutil
 import sys
+import time
 import numpy as np
 import websockets
 from dotenv import load_dotenv
@@ -176,6 +177,9 @@ subghz_parser: Optional[SubGHzParser] = None
 recon_parser: Optional[ReconParser] = None
 replay_mode: bool = True  # Toggle between LIVE and REPLAY mode (default: REPLAY to prevent blocking)
 update_interval: float = 2.0  # Update interval in seconds (configurable via API)
+aircraft_updated = asyncio.Event()  # Set when the ADS-B decoder has news
+AIRCRAFT_MIN_INTERVAL = 0.1  # Gateway mode: most frequent ADS-B push to browsers (seconds)
+AIRCRAFT_SEND_TIMEOUT = 2.0  # Drop a browser that accepts no data for this long (seconds)
 live_update_interval: float = 10.0  # LIVE mode interval (slow! each read = 4 serial commands)
 
 # Data source modes: 'replay' (local files), 'serial' (PortaPack), 'gateway' (HackRF via Gateway)
@@ -444,6 +448,8 @@ async def start_gateway_decoder(decoder_name: str):
             line = line.strip()
             if line:
                 getattr(target_parser, parse_method)(line)
+        if decoder_name == 'adsb':
+            aircraft_updated.set()
 
     # Store decoder reference
     if decoder_name == 'adsb':
@@ -496,10 +502,35 @@ async def stop_gateway_decoder():
     active_decoder_task = None
 
 
-# Background task: Read aircraft data every 2 seconds
+async def send_to_browser(ws: WebSocket, message: str):
+    """Send to one ADS-B browser; drop it when it fails or stops reading."""
+    try:
+        await asyncio.wait_for(ws.send_text(message), AIRCRAFT_SEND_TIMEOUT)
+    except Exception:
+        if ws in connected_websockets:
+            connected_websockets.remove(ws)
+        # The page reconnects by itself once it notices the close
+        task = asyncio.create_task(close_quietly(ws))
+        closing_websockets.add(task)
+        task.add_done_callback(closing_websockets.discard)
+
+
+closing_websockets = set()  # Keeps the close tasks alive until they finish
+
+
+async def close_quietly(ws: WebSocket):
+    try:
+        await ws.close()
+    except Exception:
+        pass
+
+
+# Background task: push aircraft data. Gateway mode pushes as soon as the decoder
+# has news, other modes read their log on a fixed interval.
 async def aircraft_update_loop():
     """Continuously read aircraft data and broadcast to all clients"""
     while True:
+        aircraft_updated.clear()
         try:
             log_data = ""
 
@@ -542,6 +573,9 @@ async def aircraft_update_loop():
                         'longitude': ac.longitude,
                         'speed': ac.speed,
                         'heading': ac.heading,
+                        # Seconds since this position was received (live only)
+                        'position_age': round(time.monotonic() - ac.position_time, 3)
+                        if data_source_mode == 'gateway' and ac.position_time is not None else None,
                         'vertical_rate': ac.vertical_rate,
                         'squawk': ac.squawk,
                         'frames': ac.frames_received,
@@ -554,18 +588,20 @@ async def aircraft_update_loop():
             # Broadcast to all connected clients
             if connected_websockets:
                 message = json.dumps(data)
-                for ws in connected_websockets[:]:
-                    try:
-                        await ws.send_text(message)
-                    except:
-                        if ws in connected_websockets:
-                            connected_websockets.remove(ws)
+                await asyncio.gather(*(send_to_browser(ws, message) for ws in connected_websockets[:]))
 
         except Exception as e:
             logger.error(f"[ERROR] Aircraft update loop: {e}")
 
-        # Update based on configured interval
-        await asyncio.sleep(update_interval if data_source_mode in ('replay', 'gateway') else live_update_interval)
+        if data_source_mode == 'gateway':
+            # Next push on news, or after update_interval so old aircraft disappear
+            await asyncio.sleep(AIRCRAFT_MIN_INTERVAL)
+            try:
+                await asyncio.wait_for(aircraft_updated.wait(), update_interval)
+            except asyncio.TimeoutError:
+                pass
+        else:
+            await asyncio.sleep(update_interval if data_source_mode == 'replay' else live_update_interval)
 
 async def aprs_update_loop():
     """Background task to update APRS station data and broadcast to clients"""

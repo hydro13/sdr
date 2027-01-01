@@ -34,6 +34,7 @@ class BaseDecoder:
     default_sample_rate: float = 2e6      # Hz
     default_lna_gain: int = 32            # dB (0-40)
     default_vga_gain: int = 40            # dB (0-62)
+    batch_samples: int = 1_000_000        # samples per message from the gateway
 
     def __init__(self):
         self.active: bool = False
@@ -108,7 +109,8 @@ class BaseDecoder:
                     'frequency': int(self.frequency),
                     'sample_rate': int(self.sample_rate),
                     'lna_gain': int(self.lna_gain),
-                    'vga_gain': int(self.vga_gain)
+                    'vga_gain': int(self.vga_gain),
+                    'batch_samples': self.batch_samples
                 }))
 
                 # Receive status confirmation and verify frequency
@@ -137,6 +139,8 @@ class BaseDecoder:
                 # Small delay to let HackRF settle after frequency change
                 await asyncio.sleep(0.2)
 
+                log_every = max(1, round(10 * self.sample_rate / self.batch_samples))  # ~10 s
+
                 # Continuous receive loop
                 while self.active:
                     try:
@@ -155,7 +159,7 @@ class BaseDecoder:
                             if decoded_lines and self._decode_callback:
                                 await self._decode_callback(decoded_lines)
 
-                            if self.batches_processed % 50 == 0:
+                            if self.batches_processed % log_every == 0:
                                 logger.info(f"[{self.name}] Batch {self.batches_processed}: "
                                             f"{self.total_samples/1e6:.1f}M samples processed")
 

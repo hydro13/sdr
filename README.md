@@ -44,7 +44,7 @@ Claude SDR Control is an advanced software-defined radio system that combines Po
 ### Advanced Features
 - **AI-Powered Control** -- Claude Code integration for intelligent SDR automation
 - **Flight Track Replay** -- Animated playback with speed control (1x/5x/10x)
-- **WebSocket Broadcasting** -- Real-time data updates every 2 seconds
+- **WebSocket Broadcasting** -- Data updates every 2 seconds; live aircraft up to 10 times per second
 - **Web Audio Streaming** -- 48 kHz PCM audio over WebSocket for browser playback
 - **Per-App Dashboards** -- Dedicated web UIs for each radio application
 - **Three Data Source Modes** -- Replay (local cache), Serial (PortaPack), Gateway (HackRF direct)

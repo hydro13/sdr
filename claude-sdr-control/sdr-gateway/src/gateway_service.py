@@ -60,6 +60,8 @@ class SDRGateway:
     Phase 4: Smart scheduling with wideband capture and spectrum analysis.
     """
 
+    DEFAULT_BATCH_SAMPLES = 1_000_000
+
     def __init__(self, host='localhost', port=5053, time_slice=1.0, smart_mode=True):
         """
         Initialize SDR Gateway
@@ -100,6 +102,7 @@ class SDRGateway:
         self.streaming_lna_gain = 16
         self.streaming_vga_gain = 20
         self.streaming_mode = 'iq_samples'  # Default: Looking Glass mode ('iq_samples' or 'spectrum_analysis')
+        self.streaming_batch_samples = self.DEFAULT_BATCH_SAMPLES
         self.streaming_active = False
         self.streaming_subscribers = []  # List of {websocket, client_id}
         self.streaming_task: Optional[asyncio.Task] = None
@@ -162,8 +165,10 @@ class SDRGateway:
         # self.scheduler_task = asyncio.create_task(self.scheduler_loop())
         # logger.info("✅ Scheduler task started")
 
-        # Start WebSocket server (increase max_size for large IQ sample frames)
-        async with websockets.serve(self.handler, self.host, self.port, max_size=20*1024*1024):
+        # Start WebSocket server (increase max_size for large IQ sample frames).
+        # IQ noise does not compress; trying to costs most of a CPU core.
+        async with websockets.serve(self.handler, self.host, self.port,
+                                    max_size=20*1024*1024, compression=None):
             logger.info(f"✅ SDR Gateway listening on ws://{self.host}:{self.port}")
             logger.info("Waiting for clients...")
             await asyncio.Future()  # Run forever
@@ -605,7 +610,8 @@ class SDRGateway:
         Args:
             websocket: Client WebSocket
             client_id: Client identifier
-            command: Command with optional frequency, sample_rate, gains
+            command: Command with optional frequency, sample_rate, gains and
+                batch_samples (samples per message; smaller means less delay)
         """
         # Extract parameters (optional - use current streaming config if not provided)
         frequency = command.get('frequency', self.streaming_frequency)
@@ -613,10 +619,15 @@ class SDRGateway:
         lna_gain = command.get('lna_gain', self.streaming_lna_gain)
         vga_gain = command.get('vga_gain', self.streaming_vga_gain)
         mode = command.get('mode', 'iq_samples')  # Default: Looking Glass mode
+        batch_samples = command.get('batch_samples', self.DEFAULT_BATCH_SAMPLES)
 
         # Validate frequency
         if frequency < 1e6 or frequency > 6e9:
             await self.send_error(websocket, 'INVALID_FREQUENCY', 'Frequency must be 1 MHz - 6 GHz')
+            return
+
+        if not isinstance(batch_samples, int) or not 4096 <= batch_samples <= 8_000_000:
+            await self.send_error(websocket, 'INVALID_BATCH_SIZE', 'batch_samples must be 4096 - 8000000')
             return
 
         # Validate mode
@@ -690,6 +701,7 @@ class SDRGateway:
             self.streaming_lna_gain = lna_gain
             self.streaming_vga_gain = vga_gain
             self.streaming_mode = mode  # Store streaming mode
+            self.streaming_batch_samples = batch_samples
 
         # Start capture loop if not already running
         if not self.streaming_active:
@@ -1113,7 +1125,8 @@ class SDRGateway:
         logger.info(f"[STREAMING] Configured: {self.streaming_frequency/1e6:.3f} MHz @ {self.streaming_sample_rate/1e6:.1f} MSPS")
 
         batch_count = 0
-        num_samples = 1_000_000  # 1M samples per batch
+        num_samples = self.streaming_batch_samples
+        log_every = max(1, round(10 * self.streaming_sample_rate / num_samples))  # ~10 s
 
         try:
             async with self.hackrf_lock:
@@ -1124,86 +1137,81 @@ class SDRGateway:
 
                 logger.info(f"[STREAMING] HackRF configured - starting continuous capture")
 
-                # Continuous capture loop
-                # Note: read_samples() handles start_rx/stop_rx internally per call
-                while self.streaming_active:
-                    batch_count += 1
+                # The receiver stays on, so nothing is missed between batches
+                await self.hackrf_backend.start_stream()
+                try:
+                    while self.streaming_active:
+                        batch_count += 1
 
-                    # Read samples (pyhackrf2 does start/stop internally)
-                    samples = await self.hackrf_backend.read_samples(num_samples)
+                        samples = await self.hackrf_backend.read_stream(num_samples)
 
-                    if samples is None or len(samples) == 0:
-                        logger.warning(f"[STREAMING] Empty samples received, stopping")
-                        break
+                        # @anchor: gateway-streaming-mode-branching
+                        # Mode-specific processing
+                        if self.streaming_mode == 'iq_samples':
+                            # Looking Glass mode: Send raw IQ samples (bytes)
+                            message_data = samples
 
-                    # @anchor: gateway-streaming-mode-branching
-                    # Mode-specific processing
-                    if self.streaming_mode == 'iq_samples':
-                        # Looking Glass mode: Send raw IQ samples (bytes)
-                        message_data = samples
+                        elif self.streaming_mode == 'spectrum_analysis':
+                            # Gateway Spectrum mode: Compute FFT and send spectrum data (JSON)
 
-                    elif self.streaming_mode == 'spectrum_analysis':
-                        # Gateway Spectrum mode: Compute FFT and send spectrum data (JSON)
+                            # Convert bytes to complex numpy array
+                            samples_raw = np.frombuffer(samples, dtype=np.int8)
+                            i_samples = samples_raw[::2]  # Even indices = I
+                            q_samples = samples_raw[1::2]  # Odd indices = Q
+                            iq_complex = (i_samples + 1j * q_samples).astype(np.complex64) / 128.0
 
-                        # Convert bytes to complex numpy array
-                        samples_raw = np.frombuffer(samples, dtype=np.int8)
-                        i_samples = samples_raw[::2]  # Even indices = I
-                        q_samples = samples_raw[1::2]  # Odd indices = Q
-                        iq_complex = (i_samples + 1j * q_samples).astype(np.complex64) / 128.0
+                            # Compute power spectrum
+                            freqs, power_db = self.spectrum_analyzer.compute_power_spectrum(
+                                iq_samples=iq_complex,
+                                sample_rate=self.streaming_sample_rate,
+                                apply_window=True
+                            )
 
-                        # Compute power spectrum
-                        freqs, power_db = self.spectrum_analyzer.compute_power_spectrum(
-                            iq_samples=iq_complex,
-                            sample_rate=self.streaming_sample_rate,
-                            apply_window=True
-                        )
+                            # Detect signals
+                            signals = self.spectrum_analyzer.detect_signals(
+                                power_db=power_db,
+                                threshold_db=-60,
+                                min_distance=10
+                            )
 
-                        # Detect signals
-                        signals = self.spectrum_analyzer.detect_signals(
-                            power_db=power_db,
-                            threshold_db=-60,
-                            min_distance=10
-                        )
+                            # Estimate noise floor
+                            noise_floor = self.spectrum_analyzer.estimate_noise_floor(
+                                power_db=power_db,
+                                method='median'
+                            )
 
-                        # Estimate noise floor
-                        noise_floor = self.spectrum_analyzer.estimate_noise_floor(
-                            power_db=power_db,
-                            method='median'
-                        )
+                            # Build JSON message
+                            message_data = json.dumps({
+                                'type': 'spectrum_data',
+                                'center_frequency': self.streaming_frequency,
+                                'sample_rate': self.streaming_sample_rate,
+                                'frequencies': freqs.tolist(),
+                                'power_db': power_db.tolist(),
+                                'signals': [
+                                    {'frequency': freq, 'power': pwr}
+                                    for _, freq, pwr in signals
+                                ],
+                                'noise_floor': float(noise_floor)
+                            })
 
-                        # Build JSON message
-                        message_data = json.dumps({
-                            'type': 'spectrum_data',
-                            'center_frequency': self.streaming_frequency,
-                            'sample_rate': self.streaming_sample_rate,
-                            'frequencies': freqs.tolist(),
-                            'power_db': power_db.tolist(),
-                            'signals': [
-                                {'frequency': freq, 'power': pwr}
-                                for _, freq, pwr in signals
-                            ],
-                            'noise_floor': float(noise_floor)
-                        })
+                        # Broadcast to all subscribers
+                        disconnected = []
+                        for subscriber in self.streaming_subscribers:
+                            try:
+                                await subscriber['websocket'].send(message_data)
+                            except Exception as e:
+                                logger.error(f"[STREAMING] Error sending to {subscriber['client_id']}: {e}")
+                                disconnected.append(subscriber['client_id'])
 
-                    # Broadcast to all subscribers
-                    disconnected = []
-                    for subscriber in self.streaming_subscribers:
-                        try:
-                            await subscriber['websocket'].send(message_data)
-                        except Exception as e:
-                            logger.error(f"[STREAMING] Error sending to {subscriber['client_id']}: {e}")
-                            disconnected.append(subscriber['client_id'])
+                        # Remove disconnected subscribers
+                        for client_id in disconnected:
+                            await self.unregister_streaming_subscriber(client_id)
 
-                    # Remove disconnected subscribers
-                    for client_id in disconnected:
-                        await self.unregister_streaming_subscriber(client_id)
-
-                    # Log every 10 batches
-                    if batch_count % 10 == 0:
-                        logger.info(f"[STREAMING] Batch {batch_count}: {len(samples)} bytes -> {len(self.streaming_subscribers)} subscribers")
-
-                    # Small delay to prevent CPU saturation
-                    await asyncio.sleep(0.001)
+                        if batch_count % log_every == 0:
+                            logger.info(f"[STREAMING] Batch {batch_count}: {len(samples)} bytes -> {len(self.streaming_subscribers)} subscribers, "
+                                        f"{self.hackrf_backend.stream_bytes_dropped} bytes dropped")
+                finally:
+                    await self.hackrf_backend.stop_stream()
 
                 logger.info(f"[STREAMING] Continuous capture loop stopped (batches: {batch_count})")
 
