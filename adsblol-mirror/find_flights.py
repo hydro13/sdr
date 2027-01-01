@@ -35,10 +35,12 @@ LONGEST_GAP = 14 * 3600     # s, over an ocean or a desert
 CRUISE = 8000               # ft; above this on both sides of a gap it was still flying
 SPEEDS = (150, 700)         # kt between both sides of such a gap
 FAST = 180                  # kt; "on the ground" at this speed is a wrong message
+TOO_HIGH = 15000            # ft; and so it is just before or after this altitude
 SHORTEST = 180              # s; shorter is a hop, a test or a mistake
 LOW = 5000                  # ft above an airport
 NEAR = 20                   # km from an airport
 SMALL_FARTHER = 3           # a small airfield must be this much closer than a large airport
+HIGH = 20000                # ft; what flies this high rarely uses a small airfield
 KM = 111.195
 
 PIECES = pa.schema([
@@ -52,7 +54,7 @@ FLIGHTS = pa.schema([
     ('icao', pa.string()), ('callsign', pa.string()),
     ('departure', pa.string()), ('departure_km', pa.float32()), ('departure_ground', pa.bool_()),
     ('arrival', pa.string()), ('arrival_km', pa.float32()), ('arrival_ground', pa.bool_()),
-    *list(PIECES)[2:6], *list(PIECES)[8:11], *list(PIECES)[12:],
+    *list(PIECES)[2:7], *list(PIECES)[8:11], *list(PIECES)[12:],
 ])
 
 
@@ -88,6 +90,17 @@ def find_pieces(table: pa.Table) -> pa.Table:
 
     same = number[1:] == number[:-1]
     seconds = np.where(same, moment[1:] - moment[:-1], 0)
+    change = np.flatnonzero(same & (seconds <= GAP) & (ground[1:] != ground[:-1]))
+    wrong = change[np.where(ground[change], altitude[change + 1], altitude[change]) > TOO_HIGH]
+    if len(wrong):
+        # The whole stretch on the ground that touches such a change
+        edges = np.flatnonzero(~same | (ground[1:] != ground[:-1])) + 1
+        runs = np.searchsorted(edges, np.where(ground[wrong], wrong, wrong + 1), side='right')
+        bounds = np.concatenate([[0], edges, [len(number)]])
+        ground = ground.copy()
+        for run in np.unique(runs):
+            ground[bounds[run]:bounds[run + 1]] = False
+
     gap = np.flatnonzero(same & (seconds > GAP))
     flying = still_flying(seconds[gap], distance_km(lat[gap], lon[gap], lat[gap + 1], lon[gap + 1]),
                           altitude[gap], altitude[gap + 1])
@@ -172,8 +185,11 @@ class Airports:
         for i, (lat, lon) in enumerate(zip(self.lat, self.lon)):
             self.cells.setdefault((int(lat // 1), int(lon // 1)), []).append(i)
 
-    def near(self, lat: float, lon: float, altitude: Optional[int], ground: bool):
-        """(code, km) of the airport where a flight started or ended, or (None, None)."""
+    def near(self, lat: float, lon: float, altitude: Optional[int], ground: bool, max_altitude: Optional[int] = None):
+        """
+        (code, km) of the airport where a flight started or ended, or (None, None).
+        max_altitude is that of the whole flight.
+        """
         if not ground and altitude is None:
             return None, None
         row, place = int(lat // 1), int(lon // 1)
@@ -185,9 +201,13 @@ class Airports:
             return None, None
         candidates = np.array(candidates)
         km = distance_km(lat, lon, self.lat[candidates], self.lon[candidates])
-        best = int(np.argmin(km * self.weight[candidates]))
+        reach = NEAR if not ground else 8
+        weight = self.weight[candidates]
+        if (max_altitude or 0) >= HIGH and (not ground or (km[weight == 1] <= reach).any()):
+            weight = np.where(weight == 1, 1, 1e6)
+        best = int(np.argmin(km * weight))
         airport = candidates[best]
-        if km[best] > (NEAR if not ground else 8) or (not ground and altitude - self.elevation[airport] > LOW):
+        if km[best] > reach or weight[best] == 1e6 and not ground or (not ground and altitude - self.elevation[airport] > LOW):
             return None, None
         return self.codes[airport], float(km[best])
 
@@ -282,7 +302,8 @@ def main():
         for flight in flights:
             for name, side in (('departure', 'start'), ('arrival', 'end')):
                 flight[name], flight[f'{name}_km'] = airports.near(
-                    flight[f'{side}_lat'], flight[f'{side}_lon'], flight[f'{side}_altitude'], flight[f'{side}_ground'])
+                    flight[f'{side}_lat'], flight[f'{side}_lon'], flight[f'{side}_altitude'], flight[f'{side}_ground'],
+                    flight['max_altitude'])
                 flight[f'{name}_ground'] = flight[f'{side}_ground']
         write(pa.Table.from_pylist(flights, schema=FLIGHTS), folder / 'flights' / f'{day}.parquet')
         complete = sum(1 for flight in flights if flight['departure'] and flight['arrival'])
