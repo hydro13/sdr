@@ -3,6 +3,7 @@ Fill the routes around Brussels Airport with days from the adsb.lol archive.
 
     python import_adsblol.py 2026-12-30            one day
     python import_adsblol.py 2026-12-24 2026-12-30 all days from the first to the last
+    python import_adsblol.py --missing 7           those of the last 7 days that are not there yet
 
 A day is read from https://github.com/adsblol/globe_history_2026 (one repository
 per year), about 2.7 GB, and appears there the next morning. Nothing of it is
@@ -201,22 +202,45 @@ def import_day(session_factory, day: date):
           f'{(time.monotonic() - began) / 60:.0f} minutes', flush=True)
 
 
+def missing_days(session_factory, count: int, today: date) -> List[date]:
+    """Those of the last days, without today, that were not imported."""
+    missing = []
+    with session_factory() as db:
+        for day in (today - timedelta(days=back) for back in range(count, 0, -1)):
+            start = datetime(day.year, day.month, day.day, tzinfo=timezone.utc).timestamp()
+            if not db.query(ADSBNetworkTrack.id).filter(
+                    ADSBNetworkTrack.source == SOURCE, ADSBNetworkTrack.start_time >= start,
+                    ADSBNetworkTrack.start_time < start + 86400).first():
+                missing.append(day)
+    return missing
+
+
 def main():
     parser = argparse.ArgumentParser(description='Add days from the adsb.lol archive to the airport routes.')
-    parser.add_argument('first', type=date.fromisoformat, help='day as YYYY-MM-DD')
+    parser.add_argument('first', type=date.fromisoformat, nargs='?', help='day as YYYY-MM-DD')
     parser.add_argument('last', type=date.fromisoformat, nargs='?', help='last day, when more than one')
+    parser.add_argument('--missing', type=int, metavar='DAYS', help='the last days, as far as not imported yet')
+    parser.add_argument('--log', help='write to the end of this file instead of the screen')
     options = parser.parse_args()
-    last = options.last or options.first
+    if (options.first is None) == (options.missing is None):
+        parser.error('give a day, or --missing')
+    if options.log:
+        sys.stdout = sys.stderr = open(options.log, 'a', encoding='utf-8')
     session_factory = create_session_factory()
     Base.metadata.create_all(session_factory.kw['bind'])
-    day, failed = options.first, False
-    while day <= last:
+    if options.missing is not None:
+        days = missing_days(session_factory, options.missing, datetime.now(timezone.utc).date())
+    else:
+        last = options.last or options.first
+        days = [options.first + timedelta(days=i) for i in range((last - options.first).days + 1)]
+    print(f'{datetime.now():%Y-%m-%d %H:%M} to import: {", ".join(map(str, days)) or "nothing"}', flush=True)
+    failed = False
+    for day in days:
         try:
             import_day(session_factory, day)
         except (LookupError, OSError, tarfile.TarError) as e:
             print(f'{day}: {e}', file=sys.stderr, flush=True)
             failed = True
-        day += timedelta(days=1)
     sys.exit(failed)
 
 

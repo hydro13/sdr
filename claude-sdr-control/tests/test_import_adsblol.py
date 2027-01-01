@@ -72,4 +72,5 @@ def test_read_and_store(factory, monkeypatch):  # noqa: F811
     archive.store(factory, DAY, again, pressure)
     with factory() as db:
         assert db.query(ADSBNetworkTrack).count() == 1
+        assert archive.missing_days(factory, 3, date(2027, 1, 1)) == [date(2026, 12, 29), date(2026, 12, 31)]
         assert {row.qnh for row in db.query(ADSBPressure)} == {1003.2}

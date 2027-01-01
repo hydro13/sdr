@@ -137,7 +137,7 @@ While receiving, the server offers the messages in Beast format on `127.0.0.1:30
 It uses what your receiver recorded, and fills the gaps with what others received. That is stored apart (`adsb_network_tracks`), so your history, range and statistics stay your own:
 
 - `SDR_RECORD_NETWORK=1` in `.env` keeps the flights that [adsb.fi](https://adsb.fi) shows from now on, for personal, non-commercial use.
-- `python import_adsblol.py 2026-12-24 2026-12-30` in `claude-sdr-control` adds past days from the [adsb.lol archive](https://github.com/adsblol/globe_history_2026) ([ODbL](https://opendatacommons.org/licenses/odbl/1-0/)). It reads about 2.7 GB per day and only keeps the flights near the airport. A day appears there the next morning.
+- `python import_adsblol.py 2026-12-24 2026-12-30` in `claude-sdr-control` adds past days from the [adsb.lol archive](https://github.com/adsblol/globe_history_2026) ([ODbL](https://opendatacommons.org/licenses/odbl/1-0/)). It reads about 2.7 GB per day and only keeps the flights near the airport. A day appears there the next morning. To have Windows do this every day: `powershell -ExecutionPolicy Bypass -File windows\install-archive.ps1` (with `-Remove` to stop).
 
 Aircraft send their altitude for a standard air pressure. The pressure that low aircraft have set is stored too, and used to correct the heights.
 
