@@ -1,0 +1,69 @@
+"""Copying the archive: interruptions, damage, and days that are already there."""
+
+import hashlib
+import io
+import json
+import urllib.error
+from datetime import date
+
+import pytest
+
+import mirror_adsblol as mirror
+
+DAY = date(2026, 12, 30)
+FILES = {'day.tar.aa': b'a' * 3_000_000, 'day.tar.ab': b'b' * 1000}
+
+
+class Response(io.BytesIO):
+    status = 206
+
+
+class Server:
+    """GitHub, with a connection that is cut off halfway the first time."""
+
+    def __init__(self, damaged=False):
+        self.damaged = damaged
+        self.downloads = []
+
+    def __call__(self, url, start=0):
+        if 'api.github.com' in url:
+            if 'staging' in url:
+                raise urllib.error.HTTPError(url, 404, 'Not Found', {}, None)
+            return io.BytesIO(json.dumps({'assets': [{
+                'name': name, 'size': len(data), 'browser_download_url': name,
+                'digest': 'sha256:' + hashlib.sha256(data).hexdigest()} for name, data in FILES.items()]}).encode())
+        self.downloads.append((url, start))
+        data = FILES[url][start:]
+        if self.damaged:
+            data = b'x' * len(data)
+        return Response(data[:2_000_000] if len(self.downloads) == 1 else data)
+
+
+@pytest.fixture(autouse=True)
+def quick(monkeypatch):
+    monkeypatch.setattr(mirror.time, 'sleep', lambda seconds: None)
+    monkeypatch.setattr(mirror, 'KEEP_FREE', 0)
+
+
+def test_goes_on_after_an_interruption(tmp_path):
+    server = Server()
+    assert mirror.mirror_day(tmp_path, DAY, opener=server)
+    folder = tmp_path / '2026' / '2026-12-30'
+    assert {path.name: path.read_bytes() for path in folder.glob('*.tar.*')} == FILES
+    assert server.downloads == [('day.tar.aa', 0), ('day.tar.aa', 2_000_000), ('day.tar.ab', 0)]
+    assert len((folder / mirror.SUMS).read_text().splitlines()) == 2
+    assert not mirror.mirror_day(tmp_path, DAY, opener=server) and len(server.downloads) == 3
+
+
+def test_damaged_files_are_not_kept(tmp_path):
+    with pytest.raises(OSError, match='damaged'):
+        mirror.mirror_day(tmp_path, DAY, opener=Server(damaged=True))
+    assert not [path for path in tmp_path.rglob('*') if path.is_file()]
+
+
+def test_full_disk_and_missing_day(tmp_path, monkeypatch):
+    with pytest.raises(LookupError):
+        mirror.find_files(DAY, lambda url: (_ for _ in ()).throw(urllib.error.HTTPError(url, 404, '', {}, None)))
+    monkeypatch.setattr(mirror, 'KEEP_FREE', 10 ** 18)
+    with pytest.raises(mirror.DiskFull):
+        mirror.mirror_day(tmp_path, DAY, opener=Server())
