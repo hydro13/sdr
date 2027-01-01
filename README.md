@@ -44,6 +44,7 @@ Claude SDR Control is an advanced software-defined radio system that combines Po
 ### Advanced Features
 - **AI-Powered Control** -- Claude Code integration for intelligent SDR automation
 - **Flight Track Replay** -- Animated playback with speed control (1x/5x/10x)
+- **Airport Routes in 3D** -- Arrivals, departures and holding patterns around Brussels Airport as lines of light that grow brighter with use, per day or period, seen from any side
 - **WebSocket Broadcasting** -- Data updates every 2 seconds; live aircraft up to 10 times per second
 - **Web Audio Streaming** -- 48 kHz PCM audio over WebSocket for browser playback
 - **Per-App Dashboards** -- Dedicated web UIs for each radio application
@@ -125,9 +126,20 @@ To track aircraft directly from the HackRF, open the ADS-B dashboard and choose 
 - **Set antenna position** adds distance, direction and range per direction, and shows aircraft on the ground. The position is stored as `SDR_RECEIVER_LAT` and `SDR_RECEIVER_LON` in your local `.env`.
 - **Aircraft data** downloads a list of types, registrations and airlines (about 9 MB) into `claude-sdr-control/data/`. It contains information from the [Mictronics aircraft database](https://github.com/Mictronics/aircraft-database), made available under the [ODC Attribution License](https://opendatacommons.org/licenses/by/1-0/), via [tar1090-db](https://github.com/wiedehopf/tar1090-db).
 
-Outlined aircraft on the map were not received by your HackRF but by others: they come from [adsb.fi](https://adsb.fi), a community network. Switch them off with **Aircraft from adsb.fi** in the same menu. They never count in your list, history, range or statistics. The server asks adsb.fi at most once every 5 seconds for all browsers together, for the area around a fixed public point (`CENTER` in `network_aircraft.py`, Brussels Airport); your antenna position is not sent. adsb.fi allows this data for [personal, non-commercial use](https://github.com/adsbfi/opendata#terms) only.
+Outlined aircraft on the map were not received by your HackRF but by others: they come from [adsb.fi](https://adsb.fi), a community network. Switch them off with **Aircraft from adsb.fi** in the same menu. They never count in your list, history, range or statistics. The server asks adsb.fi at most once every 5 seconds for everything together, for the area around a fixed public point (`CENTER` in `network_aircraft.py`, Brussels Airport); your antenna position is not sent. adsb.fi allows this data for [personal, non-commercial use](https://github.com/adsbfi/opendata#terms) only.
 
 While receiving, the server offers the messages in Beast format on `127.0.0.1:30005`, for programs such as readsb and tar1090. Set `SDR_BEAST_PORT` to change the port (0 switches it off) and `SDR_BEAST_HOST` to let other computers connect. To share what you receive with adsb.fi or adsb.lol, also from Windows, see [beast-feeder](beast-feeder/README.md). Nothing is shared unless you start that.
+
+#### Routes around Brussels Airport
+
+**Routes** on the aircraft page opens a 3D view of the flights to and from Brussels Airport: every flight is a thin line, so routes that are used more become brighter. Choose a period, play it back, filter by runway, height and kind, and turn the view until you look at the airport from the side. The server works out the runway and holding patterns from the positions; these are routes as flown, not official procedures.
+
+It uses what your receiver recorded, and fills the gaps with what others received. That is stored apart (`adsb_network_tracks`), so your history, range and statistics stay your own:
+
+- `SDR_RECORD_NETWORK=1` in `.env` keeps the flights that [adsb.fi](https://adsb.fi) shows from now on, for personal, non-commercial use.
+- `python import_adsblol.py 2026-12-24 2026-12-30` in `claude-sdr-control` adds past days from the [adsb.lol archive](https://github.com/adsblol/globe_history_2026) ([ODbL](https://opendatacommons.org/licenses/odbl/1-0/)). It reads about 2.7 GB per day and only keeps the flights near the airport. A day appears there the next morning.
+
+Aircraft send their altitude for a standard air pressure. The pressure that low aircraft have set is stored too, and used to correct the heights.
 
 Flights, range and statistics received from the HackRF are kept in `claude-sdr-control/data/sdr.db`, flights for one year.
 
@@ -274,6 +286,7 @@ sdr/
     │   ├── adsb_api.py                # HTTP API of the aircraft page
     │   ├── aircraft_registry.py       # Type, registration and airline per aircraft
     │   ├── network_aircraft.py        # Aircraft received by others, from adsb.fi
+    │   ├── airport_routes.py          # Runways, holding patterns and routes near Brussels Airport
     │   ├── beast_output.py            # Received messages for other programs (port 30005)
     │   ├── decoders/                  # IQ signal decoders (7 decoders)
     │   │   ├── base.py                # Base decoder (Gateway WebSocket client)
@@ -298,6 +311,7 @@ sdr/
     │   ├── dashboard.html             # Main dashboard
     │   ├── fm-radio.html              # FM Radio player
     │   ├── adsb-dashboard.html/.css/.js  # ADS-B aircraft tracking
+    │   ├── airport-routes.html/.css/.js  # Routes around Brussels Airport in 3D
     │   ├── rds-dashboard.html         # RDS decoder display
     │   ├── recon-dashboard.html       # Recon scanner
     │   ├── weatherstation-dashboard.html

@@ -6,7 +6,8 @@ or the range measurement: those describe what this receiver hears.
 
 Terms (https://github.com/adsbfi/opendata): personal, non-commercial use, at
 most one request per second, and a visible link to adsb.fi. The server makes
-one request for all browsers together, and only while a page asks for it.
+one request for all browsers together, while a page asks for it or when flights
+near the airport are recorded (airport_routes.py).
 """
 
 import asyncio
@@ -85,6 +86,7 @@ def parse(entry: dict) -> Optional[dict]:
             EMERGENCY_SQUAWKS.get(squawk, EMERGENCY_NAMES.get(_text(entry.get('emergency'))))),
         'category': _text(entry.get('category')),
         'on_ground': on_ground,
+        'qnh': _number(entry.get('nav_qnh')),       # pressure the crew has set, hPa
         'registration': _text(entry.get('r')),
         'type': _text(entry.get('t')),
         'type_name': _text(entry.get('desc')),
