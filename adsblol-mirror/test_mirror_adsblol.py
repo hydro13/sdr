@@ -73,6 +73,21 @@ def test_damaged_files_are_not_kept(tmp_path):
     assert not [path for path in tmp_path.rglob('*') if path.is_file()]
 
 
+def test_last_day_of_the_year_is_in_the_next_repository():
+    asked = []
+
+    def opener(url, start=0):
+        asked.append(url)
+        if 'globe_history_2027' in url and 'v2026.12.31' in url and 'prod' in url:
+            return Server()('https://api.github.com/')
+        raise urllib.error.HTTPError(url, 404, 'Not Found', {}, None)
+
+    assert len(mirror.find_files(date(2026, 12, 31), opener)) == 2
+    with pytest.raises(LookupError):
+        mirror.find_files(DAY, opener)
+    assert not [url for url in asked if 'v2026.12.30' in url and '2027' in url]
+
+
 def test_full_disk_and_missing_day(tmp_path, monkeypatch):
     with pytest.raises(LookupError):
         mirror.find_files(DAY, lambda url: (_ for _ in ()).throw(urllib.error.HTTPError(url, 404, '', {}, None)))
