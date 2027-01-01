@@ -23,6 +23,7 @@
 <body>
     <canvas id="view" aria-label="Flown routes around the airport in 3D"></canvas>
     <div id="labels" aria-hidden="true"></div>
+    <div id="night-frame" aria-hidden="true" hidden></div>
 
     <aside id="panel">
         <header>
@@ -119,7 +120,86 @@
         <button id="stand-home" title="Look around from your antenna" hidden>Home</button>
         <button id="stand-tower" data-brussels title="Look around from the control tower">Tower</button>
         <button id="stand-here" title="Look around from the point the map turns around">Stand here</button>
+        <button id="night-open" aria-pressed="false" title="The routes as a photo with a long exposure">Night photo</button>
     </div>
+
+    <aside id="night" aria-label="Night photo" hidden>
+        <p id="night-status"></p>
+        <label class="line">Shutter open
+            <select data-night="shutter">
+                <option value="60">1 minute</option>
+                <option value="300">5 minutes</option>
+                <option value="900">15 minutes</option>
+                <option value="1800">30 minutes</option>
+                <option value="3600">1 hour</option>
+                <option value="7200">2 hours</option>
+                <option value="14400">4 hours</option>
+                <option value="28800">8 hours</option>
+                <option value="43200">12 hours</option>
+            </select>
+        </label>
+        <label class="line">Exposure <input type="range" data-night="exposure" min="-3" max="3" step="0.1"></label>
+        <label class="line">Lens <output id="night-lens"></output>
+            <input type="range" id="night-zoom" min="0" max="1" step="0.005" aria-label="Lens"></label>
+        <label class="line">Glow <input type="range" data-night="glow" min="0" max="3" step="0.05"></label>
+
+        <h2>In the picture</h2>
+        <label><input type="checkbox" data-night="stars"> Stars and planets</label>
+        <label><input type="checkbox" data-night="moon"> Moon</label>
+        <label id="night-trails"><input type="checkbox" data-night="trails"> Trails of stars and moon</label>
+        <label><input type="checkbox" data-night="land"> Real landscape</label>
+        <label><input type="checkbox" data-night="lamps"> Lights of towns and the airport</label>
+        <label><input type="checkbox" data-night="clouds"> Clouds of that night</label>
+        <label><input type="checkbox" data-night="haze"> Haze and fog of that night</label>
+
+        <h2>Save</h2>
+        <label class="line">Shape
+            <select data-night="shape">
+                <option>16:9</option><option>3:2</option><option>1:1</option><option>9:16</option><option>21:9</option>
+            </select>
+        </label>
+        <label><input type="checkbox" data-night="credits"> Sources in small print</label>
+        <div class="line">
+            <button id="night-photo">Save photo</button>
+            <select data-night="photo" aria-label="Size of the photo">
+                <option value="1080">Full HD</option><option value="2160">4K</option><option value="4320">8K</option>
+            </select>
+        </div>
+        <div class="line">
+            <button id="night-video">Make time-lapse</button>
+            <select data-night="video" aria-label="Size of the video">
+                <option value="1080">Full HD</option><option value="1440">1440p</option><option value="2160">4K</option>
+            </select>
+        </div>
+        <label class="line">Length
+            <select data-night="seconds">
+                <option value="5">5 seconds</option><option value="10">10 seconds</option><option value="15">15 seconds</option>
+                <option value="30">30 seconds</option><option value="60">1 minute</option>
+            </select>
+        </label>
+        <label class="line">Light trails
+            <select data-night="fade"><option value="stay">stay</option><option value="fade">fade away</option></select>
+        </label>
+        <button id="night-start" title="The camera moves from here to the view you choose next">Start from this view</button>
+        <p id="night-progress" role="status"></p>
+        <button id="night-cancel" hidden>Cancel</button>
+        <details>
+            <summary>About night photos</summary>
+            <p>Flights, stars, planets, the moon, hills, roads and the weather are real for that place and time.
+                The lamps of the aircraft, the lamps along the roads and the shapes of the clouds are simulated. Houses and trees are not drawn.</p>
+            <p>The time-lapse shows the same photo while the shutter is open.</p>
+            <p>Stars: <a href="night-stars.LICENSE.txt" target="_blank">d3-celestial</a>.
+                Hills: <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener">Mapzen terrain tiles</a>.
+                Fields: <a href="https://cloudless.eox.at" target="_blank" rel="noopener">EOxCloudless</a> by EOX IT Services GmbH
+                (contains modified Copernicus Sentinel data 2016 &amp; 2017, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>).
+                Roads: <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a>,
+                &copy; <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a>, data from
+                <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>.
+                Light of towns: NASA Black Marble 2016.
+                Weather: reports of the airport, from the <a href="https://mesonet.agron.iastate.edu" target="_blank" rel="noopener">Iowa Environmental Mesonet</a>,
+                or else calculated weather of <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo</a> (CC BY 4.0).</p>
+        </details>
+    </aside>
 
     <div id="player">
         <button id="play" aria-label="Play">▶</button>

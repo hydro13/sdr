@@ -75,6 +75,22 @@ details p { margin-top: 7px; line-height: 1.45; }
 #position { flex: 1; min-width: 0; }
 #time { font-variant-numeric: tabular-nums; white-space: nowrap; min-width: 92px; }
 #speed, #play { min-width: 42px; }
+#night {
+    position: fixed; top: 66px; right: 12px; width: 270px; max-height: calc(100dvh - 150px); overflow-y: auto; scrollbar-width: thin;
+    padding: 10px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+}
+#night label { display: flex; align-items: center; gap: 8px; padding: 3px 0; }
+#night .line { padding: 3px 0; }
+#night .line button { flex: 1; }
+#night .line select { max-width: 150px; }
+#night > button { width: 100%; margin-top: 4px; }
+#night button:disabled { opacity: .5; cursor: default; }
+#night details { margin-top: 8px; }
+#night-status, #night-progress { color: var(--muted); font-size: 12.5px; line-height: 1.4; }
+#night-progress { margin: 4px 0; }
+#night-frame { position: fixed; inset: 0; margin: auto; box-shadow: 0 0 0 100vmax #000a; pointer-events: none; }
+.night #view { object-fit: contain; }
+.night #labels, .night #note, .night #tip { display: none; }
 #note { position: fixed; right: 12px; top: 62px; color: var(--muted); font-size: 12.5px; text-shadow: 0 0 4px #000; }
 #tip { z-index: 5; padding: 6px 10px; pointer-events: none; font-size: 12.5px; line-height: 1.45; }
 #tip strong { display: block; font-size: 13.5px; }
@@ -84,4 +100,5 @@ details p { margin-top: 7px; line-height: 1.45; }
     #panel { top: 8px; left: 8px; right: 8px; width: auto; max-height: 55dvh; }
     #cameras { top: auto; bottom: 82px; right: 8px; left: 8px; }
     #note { top: auto; bottom: 172px; }
+    #night { top: 62px; left: 8px; right: 8px; width: auto; max-height: 40dvh; }
 }

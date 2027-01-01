@@ -7,6 +7,7 @@
 
 import * as THREE from 'three';
 import { OrbitControls } from 'three/orbit';
+import { Night } from './airport-night.js';
 
 const $ = id => document.getElementById(id);
 const number = value => Math.round(value).toLocaleString('en');
@@ -26,6 +27,7 @@ function h(tag, properties = {}, ...children) {
 const KM_PER_DEGREE = 111.195;
 const FOOT = 0.0003048;                 // km
 const PRESSURE_VALID = 3 * 3600;        // s a pressure is used before and after it was measured
+const TAXI_DISTANCE = 5;              // km from the middle of the airport
 const RADIUS = 100;                     // km, as on the server
 const UNKNOWN = 'Not seen';
 const BRUSSELS = 'EBBR';
@@ -272,6 +274,7 @@ async function load(keepTime = false) {
         showRunways(data.airport.runways);
         if (AT_BRUSSELS) showHoldingPoints();
         showCompass();
+        night.begin(data.airport);
         loadHome();
         chooseAxis();
         setView('angle', false);
@@ -287,6 +290,7 @@ function build(data, since, until) {
     const most = data.flights.reduce((sum, flight) => sum + flight.points.length, 0);
     const [from, to] = [new Float32Array(most * 3), new Float32Array(most * 3)];
     const [times, kind, flight] = [new Float32Array(most * 2), new Uint8Array(most * 4), new Float32Array(most)];
+    const heights = new Float32Array(most * 2);
     let count = 0;
     flights = [];
     start = Infinity;
@@ -303,14 +307,18 @@ function build(data, since, until) {
             key: `${item.icao} ${item.points[0][0]}`, name: item.callsign || item.icao, type, runway,
             holds: item.holds, corrected: false
         };
+        const lastKnown = points.findLast(point => point[3] != null);
         let altitude = firstKnown[3], last = null;
         points.forEach(([time, lat, lon, feet, other]) => {
             altitude = feet ?? altitude;
             const add = correction(time);
             if (add !== null) info.corrected = true;
-            const place = [(lon - airport[1]) * east,
-                Math.max(0, altitude + (add ?? 0) - airportHeight) * FOOT,
-                -(lat - airport[0]) * KM_PER_DEGREE];
+            const [x, z] = [(lon - airport[1]) * east, -(lat - airport[0]) * KM_PER_DEGREE];
+            // No altitude is sent on the ground: before the climb and after the landing
+            const taxiing = feet == null && Math.hypot(x, z) < TAXI_DISTANCE && (time < firstKnown[0] || time > lastKnown[0]);
+            // Runways can be lower than the official height of the airport; the night photo has the real land
+            const height = taxiing ? -1 : (altitude + (add ?? 0) - airportHeight) * FOOT;
+            const place = [x, Math.max(0, height), z];
             start = Math.min(start, time);
             end = Math.max(end, time);
             const hold = item.holds.some(each => time >= each[0] && time <= each[1] + 1);
@@ -318,16 +326,17 @@ function build(data, since, until) {
             if (last && time > last.time && time - last.time <= data.max_gap && (type < 2 || hold)) {
                 from.set(last.place, count * 3);
                 to.set(place, count * 3);
+                heights.set([last.height, height], count * 2);
                 times.set([last.time - since, time - since], count * 2);
                 kind.set([runway, type, other | last.other, hold ? 1 : 0], count * 4);
                 flight[count++] = flights.length;
             }
-            last = { time, place, other };
+            last = { time, place, other, height };
         });
         flights.push(info);
     });
     if (!flights.length) [start, end] = [since, Math.min(until, Date.now() / 1000)];
-    segments = { from, to, times, kind, flight, count, since };
+    segments = { from, to, heights, times, kind, flight, count, since };
 
     const geometry = new THREE.InstancedBufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, -1, 0, 1, -1, 0, 1, 1, 0, 0, 1, 0]), 3));
@@ -604,7 +613,7 @@ function updateLabels() {
 let journey = null;
 
 let standing = null;                // { at, up, bearing, pitch, name } when looking around from one place
-const stretch = () => standing ? 1 : settings.stretch;
+const stretch = () => standing || night.active ? 1 : settings.stretch;
 const halfAngle = fov => Math.tan(fov * Math.PI / 360);
 /** Distance from which the usual angle would show as much as the camera does now. */
 const reach = () => camera.position.distanceTo(controls.target) * halfAngle(camera.fov) / halfAngle(FAR_FOV);
@@ -740,7 +749,7 @@ function frame(time) {
         }
         dirty = true;
     }
-    if (!dirty || !segments) return;
+    if (!dirty || !segments || night.busy) return;
     dirty = false;
     showTime();
     const distance = camera.position.distanceTo(controls.target);
@@ -752,6 +761,10 @@ function frame(time) {
     camera.far = standing ? 500 : distance + 1000;
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
+    if (night.active) {
+        showLens();
+        return night.show();
+    }
     uniforms.now.value = moment >= end ? 1e9 : moment - segments.since;
     uniforms.trail.value = moment >= end ? 0 : Math.max(60, (end - start) / PLAY_SECONDS * speed * 0.35);
     // Seen level, the map is a line; anything else would only be in the way
@@ -789,6 +802,7 @@ function updateTilesSoon() {
 }
 
 function resize() {
+    if (night.busy) return;
     renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     renderer.setSize(innerWidth, innerHeight, false);
     camera.aspect = innerWidth / innerHeight;
@@ -897,6 +911,42 @@ function showTime() {
     }
 }
 
+// --- Night photo -----------------------------------------------------------
+
+const LENSES = [8, 400];            // mm, on a camera with a picture 24 mm high
+const night = new Night({
+    renderer, code: CODE, draw, resize, stamp,
+    segments: () => segments,
+    moment: () => moment,
+    filter: () => JSON.stringify([settings.arrivals, settings.departures, settings.holds, settings.hidden, settings.ceiling]),
+    shown: (runway, type, hold) => Boolean((type < 2 && uniforms.kinds.value[type] && uniforms.runways.value[runway])
+        || (hold && uniforms.kinds.value[2])),
+    view: () => ({ position: camera.position, quaternion: camera.quaternion, fov: camera.fov, up: standing?.up })
+});
+
+function showLens() {
+    const lens = 12 / halfAngle(camera.fov);
+    setText($('night-lens'), `${Math.round(lens)} mm`);
+    $('night-zoom').value = Math.log(lens / LENSES[0]) / Math.log(LENSES[1] / LENSES[0]);
+}
+
+function toggleNight() {
+    const on = !night.active;
+    night.toggle(on);
+    if (on && !standing) standBeside();
+    applySettings();
+}
+
+/** Beside the busiest runway and far enough to see the climb; the place of the first night photo. */
+function standBeside() {
+    const { from, to } = runwayEnds[$('axis').value];
+    const along = to.clone().sub(from).normalize();
+    const place = new THREE.Vector3(-along.z, 0, along.x).multiplyScalar(12);
+    if (place.z < 0) place.negate();        // from the south, with the polar star above the airport
+    stand('beside the airport', place, 0.05, new THREE.Vector3());
+    standing.pitch = 15;
+}
+
 // --- Pointing at a flight --------------------------------------------------
 
 /** The line closest to a point of the page, within a few pixels. */
@@ -949,7 +999,7 @@ let hoverTimer = null;
 function hover(event) {
     const { clientX: x, clientY: y, buttons } = event;
     clearTimeout(hoverTimer);
-    if (buttons || playing) return $('tip').hidden = true;
+    if (buttons || playing || night.active) return $('tip').hidden = true;
     hoverTimer = setTimeout(() => {
         const found = pick(x, y);
         $('tip').hidden = !found;
@@ -1036,6 +1086,11 @@ function bind() {
         const ahead = new THREE.Vector3(-Math.sin(controls.getAzimuthalAngle()), 0, -Math.cos(controls.getAzimuthalAngle()));
         stand('on the map', place, EYES_AT_HOME, place.clone().add(ahead));
     };
+    $('night-open').onclick = () => { if (airport && !night.busy) toggleNight(); };
+    $('night-zoom').oninput = () => {
+        camera.fov = Math.atan(12 / (LENSES[0] * (LENSES[1] / LENSES[0]) ** $('night-zoom').valueAsNumber)) * 360 / Math.PI;
+        draw();
+    };
     $('play').onclick = () => {
         if (!playing && moment >= end) moment = start;
         playing = !playing;
@@ -1083,6 +1138,7 @@ function bind() {
     canvas.addEventListener('pointerdown', event => { pressed = [event.clientX, event.clientY]; });
     canvas.addEventListener('click', event => {
         if (!pressed || Math.hypot(event.clientX - pressed[0], event.clientY - pressed[1]) > 4) return;
+        if (night.active) return;
         const found = pick(event.clientX, event.clientY);
         uniforms.chosen.value = found && found.flight !== uniforms.chosen.value ? found.flight : -1;
         draw();
@@ -1099,5 +1155,5 @@ else load();
 requestAnimationFrame(frame);
 setInterval(() => {
     // New flights, when the period is not over yet
-    if (!document.hidden && !playing && chosenPeriod()[1] > Date.now() / 1000) load(true);
+    if (!document.hidden && !playing && !night.busy && chosenPeriod()[1] > Date.now() / 1000) load(true);
 }, 60000);
