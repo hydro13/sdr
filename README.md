@@ -74,6 +74,7 @@ These pages are shown with example data, not with received signals:
 - **Live ADS-B Aircraft Tracking** -- Map with trails colored by altitude, distance and direction, range per antenna setup, flight history with replay, statistics, and alerts
 - **Airband** -- Listen to pilots and air traffic control (AM, 118-137 MHz, 25 and 8.33 kHz channels) in the browser, with a waterfall to click on, squelch and the channels of some 8,400 airports in more than 200 countries ([OurAirports](https://ourairports.com/data/), public domain)
 - **Weather Station** -- Temperature, humidity, wind and rain of wireless sensors nearby on 433 and 868 MHz
+- **APRS** -- Positions, weather and messages of radio amateurs on a map
 - **SubGHz** -- See what remotes, doorbells and alarm sensors nearby send: device, code, frequency, strength and pulses
 - **FM Radio** -- Tune and listen to FM broadcast stations (87.5-108 MHz) directly in the browser, with station names, song titles (RDS), a scan for stations and a waterfall
 - **HackRF Gateway** -- Direct USB IQ streaming from HackRF One with multi-client WebSocket access
@@ -283,7 +284,7 @@ HackRF One (USB) → Gateway (ws://5053) → IQ Decoder → Parser → Dashboard
 | `recon` | Sweep | Frequency reconnaissance and signal scanning | Active |
 | `weatherstation` | 433/868 MHz | Wireless thermometers and weather stations nearby, with a day of history; needs [rtl_433](https://github.com/merbanan/rtl_433) | **Development** |
 | `subghz` | 315/433/868/915 MHz | Log of remotes, doorbells and other short transmissions nearby; needs rtl_433 | **Development** |
-| `aprs-rx` | 144.800 MHz | APRS packet reception (Bell 202 AFSK) | PortaPack only; the HackRF decoder does not work yet |
+| `aprs-rx` | 144.800 MHz (Europe), others per region | Positions, weather and messages of radio amateurs on a map | **Development** |
 | `looking-glass` | Configurable | Spectrum analysis and visualization | Development |
 | `aprs-tx` | 144.800 MHz | APRS packet transmission | Planning |
 | `siggen` | Configurable | Programmable signal generation | Planning |
@@ -342,6 +343,7 @@ sdr/
     │   ├── airport_archive.py         # The same for every airport, from the worldwide archive
     │   ├── aircraft_lights.py         # Lamps of every type of aircraft, for the night photos
     │   ├── night_photo.py             # Weather and videos for the night photos
+    │   ├── ax25.py, aprs.py           # Packets of radio amateurs, and what they say
     │   ├── bursts.py                  # Finds transmissions, reads simple remotes
     │   ├── transmissions.py           # Log of the SubGHz page
     │   ├── weather_sensors.py         # Sensors heard, with their history
@@ -352,16 +354,15 @@ sdr/
     │   │   ├── adsb_decoder.py        # 1090 MHz Mode-S demodulation
     │   │   ├── airband_decoder.py     # Aviation voice (AM) → 48kHz PCM audio
     │   │   ├── fm_decoder.py          # FM broadcast → 48kHz PCM audio, scan for stations
-    │   │   ├── tuned_decoder.py       # Shared by airband, FM, weather and SubGHz
+    │   │   ├── tuned_decoder.py       # Shared by airband, FM, weather, SubGHz and APRS
     │   │   ├── weather_decoder.py     # 433/868 MHz weather sensors, through rtl_433
     │   │   ├── subghz_decoder.py      # Remotes and other short transmissions
     │   │   ├── rtl_433_decoder.py     # Shared by weather and SubGHz: rtl_433
-    │   │   ├── aprs_decoder.py        # 144.8 MHz Bell 202 AFSK
+    │   │   ├── aprs_decoder.py        # 144.8 MHz, radio amateurs
     │   │   └── recon_decoder.py       # Frequency sweep + FFT
     │   ├── parsers/                   # Data parsers
     │   │   ├── adsb.py
-    │   │   ├── recon.py
-    │   │   └── aprs.py
+    │   │   └── recon.py
     │   └── controllers/
     │       ├── portapack.py           # PortaPack serial control
     │       └── unified.py             # Unified controller API
@@ -370,7 +371,7 @@ sdr/
     │   ├── dashboard.html             # Main dashboard
     │   ├── fm.html/.js                # FM radio with RDS
     │   ├── airband.html/.js           # Aviation voice
-    │   ├── listen.js/.css, waterfall.js  # Shared by airband, FM radio, weather and SubGHz
+    │   ├── listen.js/.css, waterfall.js  # Shared by airband, FM radio, weather, SubGHz and APRS
     │   ├── adsb-dashboard.html/.css/.js  # ADS-B aircraft tracking
     │   ├── airport-routes.html/.css/.js  # Routes around Brussels Airport in 3D
     │   ├── airport-night.js           # Night photos and time-lapses of the routes
@@ -379,7 +380,7 @@ sdr/
     │   ├── recon-dashboard.html       # Recon scanner
     │   ├── weather.html/.js           # Weather sensors
     │   ├── subghz.html/.js            # Remotes, doorbells
-    │   ├── aprs-rx-dashboard.html
+    │   ├── aprs.html/.js              # Radio amateurs on a map
     │   └── ar-view.html               # AR overlay view
     │
     └── apps/                          # Per-app development docs
@@ -402,7 +403,7 @@ sdr/
 - **FM Radio** — Sound, station names and radio text (RDS) received directly with a HackRF
 - **Recon Scanner** — Frequency reconnaissance and signal detection
 - **Weather Station** — Wireless weather sensors on 433 and 868 MHz, decoded by rtl_433
-- **APRS-RX** — Amateur radio packet reception (through the PortaPack; the HackRF decoder does not decode packets yet)
+- **APRS-RX** — Positions, weather and messages of radio amateurs on a map
 - **SubGHz** — Log of remotes, doorbells and other short transmissions
 
 ### Experimental/Planning

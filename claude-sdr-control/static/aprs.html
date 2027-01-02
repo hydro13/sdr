@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>APRS</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+          integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+    <link rel="stylesheet" href="adsb-dashboard.css">
+    <link rel="stylesheet" href="listen.css">
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" defer
+            integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+    <script src="listen.js" defer></script>
+    <script src="aprs.js" defer></script>
+    <script src="waterfall.js" defer></script>
+</head>
+<body class="band aprs">
+    <main id="map-area">
+        <section id="receiver" aria-label="Receiver">
+            <button id="listen" class="primary" aria-pressed="false">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path id="listen-icon"/></svg><span id="listen-text">Listen</span>
+            </button>
+            <select id="bands" aria-label="Region"></select>
+            <div id="tuned"><strong id="name"></strong><span id="tuned-note"></span></div>
+        </section>
+        <div id="map-box">
+            <div id="map" class="dark"></div>
+            <section id="station" class="floating" aria-label="Station" hidden>
+                <div id="sensor-head">
+                    <div><strong id="station-name"></strong><span id="station-note"></span></div>
+                    <button id="station-close" aria-label="Close">×</button>
+                </div>
+                <p id="station-text" hidden></p>
+                <dl id="facts"></dl>
+                <details><summary>Latest packets</summary><ol id="packets"></ol></details>
+            </section>
+        </div>
+        <div id="scale"></div>
+        <div id="spectrum">
+            <canvas id="waterfall" role="img" aria-label="Signal strength per frequency, the newest at the top"></canvas>
+            <div id="marker"></div>
+            <p id="waterfall-empty" class="empty">Packets show up here as short dashes in the middle.</p>
+            <div id="pointer" hidden></div>
+            <div id="legend">
+                <span>Above the noise</span>
+                <div><div id="legend-bar"></div><div id="legend-ticks"><span>0 dB</span><span>10</span><span>20</span><span>30</span></div></div>
+            </div>
+        </div>
+    </main>
+
+    <aside id="panel">
+        <header>
+            <div id="status" role="status"><span id="status-dot"></span><span id="status-text">Connecting…</span></div>
+        </header>
+        <section class="view">
+            <div class="scroll"><div id="channels"></div></div>
+        </section>
+    </aside>
+</body>
+</html>

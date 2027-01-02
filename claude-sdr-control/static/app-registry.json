@@ -28,14 +28,12 @@
       "id": "aprs-rx",
       "name": "APRS-RX",
       "icon": "📡",
-      "description": "Amateur radio position reports (receive)",
-      "html": "aprs-rx-dashboard.html",
-      "api": "/api/v1/aprs",
+      "description": "Positions, weather and messages of radio amateurs on a map",
+      "html": "aprs.html",
+      "api": "/api/aprs",
       "ws": "/ws/aprs",
       "status": "production",
-      "order": 2,
-      "portapack_app": "aprsrx",
-      "phase": "Phase 1 Complete - REPLAY mode working!"
+      "order": 2
     },
     {
       "id": "aprs-tx",

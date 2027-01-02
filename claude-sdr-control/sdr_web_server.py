@@ -41,7 +41,7 @@ from spectrum_analyzer import SpectrumAnalyzer
 
 from src.claude_sdr.controllers.portapack import PortaPackController
 from src.claude_sdr.parsers.adsb import ADSBParser
-from src.claude_sdr.parsers.aprs import APRSParser
+from src.claude_sdr.aprs import Stations
 from src.claude_sdr.weather_sensors import WeatherSensors
 from src.claude_sdr.transmissions import Transmissions
 from src.claude_sdr.parsers.recon import ReconParser
@@ -179,9 +179,7 @@ app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
 # Global state
 portapack: PortaPackController = None
 parser: ADSBParser = None  # ADS-B parser
-aprs_parser: APRSParser = None  # APRS parser
 connected_websockets: List[WebSocket] = []  # ADS-B WebSocket clients
-connected_aprs_websockets: List[WebSocket] = []  # APRS WebSocket clients
 connected_recon_websockets: List[WebSocket] = []  # Recon WebSocket clients
 connected_gateway_websockets: List[WebSocket] = []  # Gateway WebSocket clients (Phase 5.1)
 connected_lookingglass_websockets: List[WebSocket] = []  # Looking Glass WebSocket clients (Phase 5.1)
@@ -213,7 +211,6 @@ active_portapack_app: Optional[str] = None
 
 # Gateway decoder instances (IQ → decoded data → existing parsers)
 adsb_decoder: Optional[ADSBDecoder] = None
-aprs_decoder: Optional[APRSDecoder] = None
 recon_decoder: Optional[ReconDecoder] = None
 active_decoder: Optional[str] = None  # Which decoder is currently running
 active_decoder_task: Optional[asyncio.Task] = None  # Background task for active decoder
@@ -230,6 +227,9 @@ weather_sensors = WeatherSensors()  # Heard since the start
 subghz_decoder: Optional[SubGHzDecoder] = None
 subghz_listeners: Dict[WebSocket, asyncio.Queue] = {}
 subghz_transmissions = Transmissions()
+aprs_decoder: Optional[APRSDecoder] = None
+aprs_listeners: Dict[WebSocket, asyncio.Queue] = {}
+aprs_stations = Stations()  # Heard since the start
 
 # Airband state (live aviation voice)
 airband_decoder: Optional[AirbandDecoder] = None
@@ -452,7 +452,7 @@ async def stop_gateway_decoder():
 
 async def _start_gateway_decoder(decoder_name: str):
     global active_decoder, active_decoder_task
-    global adsb_decoder, aprs_decoder, recon_decoder
+    global adsb_decoder, recon_decoder
 
     # Stop any running decoder first and wait for Gateway to fully release HackRF
     if active_decoder:
@@ -466,7 +466,6 @@ async def _start_gateway_decoder(decoder_name: str):
     # Map decoder name to decoder instance and parser
     decoder_map = {
         'adsb': ('adsb', ADSBDecoder, parser, 'parse_line'),
-        'aprs': ('aprs', APRSDecoder, aprs_parser, 'parse_packet'),
         'recon': ('recon', ReconDecoder, recon_parser, 'parse_line'),
     }
 
@@ -494,8 +493,6 @@ async def _start_gateway_decoder(decoder_name: str):
     # Store decoder reference
     if decoder_name == 'adsb':
         adsb_decoder = dec
-    elif decoder_name == 'aprs':
-        aprs_decoder = dec
     elif decoder_name == 'recon':
         recon_decoder = dec
 
@@ -667,76 +664,6 @@ async def adsb_history_loop():
                     await asyncio.to_thread(adsb_history.flush)
         except Exception as e:
             logger.error(f"[ERROR] ADS-B history: {e}")
-
-async def aprs_update_loop():
-    """Background task to update APRS station data and broadcast to clients"""
-    global aprs_parser
-
-    while True:
-        try:
-            log_data = ""
-
-            if data_source_mode == 'replay':
-                local_log = Path(__file__).parent / "logs" / "APRS" / "APRS.TXT"
-                if local_log.exists():
-                    aprs_parser.clear()
-                    log_data = local_log.read_text(encoding='utf-8', errors='ignore')
-                else:
-                    log_data = ""
-            elif data_source_mode == 'serial' and portapack and portapack.connected and active_portapack_app == 'aprsrx':
-                log_data = await asyncio.to_thread(safe_serial_read, portapack.read_aprs_log)
-            elif data_source_mode == 'gateway' and active_decoder == 'aprs':
-                log_data = None  # Parser fed by aprs_decoder
-
-            if log_data is not None and log_data:
-                for line in log_data.split('\n'):
-                    aprs_parser.parse_packet(line.strip())
-
-            if data_source_mode == 'replay':
-                stations_list = aprs_parser.get_stations_list(sort_by='last_seen')
-            else:
-                stations_list = aprs_parser.get_stations_list(recent_seconds=300, sort_by='last_seen')
-
-            # Prepare data for clients
-            data = {
-                'timestamp': datetime.now().isoformat(),
-                'station_count': len(stations_list),
-                'stations': [
-                    {
-                        'callsign': st.callsign,
-                        'latitude': st.latitude,
-                        'longitude': st.longitude,
-                        'altitude': st.altitude,
-                        'symbol_table': st.symbol_table,
-                        'symbol_code': st.symbol_code,
-                        'comment': st.comment,
-                        'speed': st.speed,
-                        'heading': st.heading,
-                        'temperature': st.temperature,
-                        'wind_speed': st.wind_speed,
-                        'wind_direction': st.wind_direction,
-                        'packets': st.packets_received,
-                        'last_seen': st.last_seen.isoformat() if st.last_seen else None
-                    }
-                    for st in stations_list
-                ]
-            }
-
-            # Broadcast to all connected APRS clients
-            if connected_aprs_websockets:
-                message = json.dumps(data)
-                for ws in connected_aprs_websockets[:]:
-                    try:
-                        await ws.send_text(message)
-                    except:
-                        if ws in connected_aprs_websockets:
-                            connected_aprs_websockets.remove(ws)
-
-        except Exception as e:
-            logger.error(f"[ERROR] APRS update loop: {e}")
-
-        # Update based on configured interval
-        await asyncio.sleep(update_interval if data_source_mode in ('replay', 'gateway') else live_update_interval)
 
 # ========== Recon Update Loop ==========
 async def recon_update_loop():
@@ -1011,11 +938,6 @@ async def startup_event():
     if beast_port:
         await beast_output.start(os.getenv('SDR_BEAST_HOST') or '127.0.0.1', beast_port)
 
-    # Initialize APRS parser
-    global aprs_parser
-    aprs_parser = APRSParser()
-    logger.info("[OK] APRS parser initialized")
-
     # Initialize new module parsers
     global recon_parser
     recon_parser = ReconParser()
@@ -1024,10 +946,9 @@ async def startup_event():
     # Start background update loops
     asyncio.create_task(aircraft_update_loop())
     asyncio.create_task(adsb_history_loop())
-    asyncio.create_task(aprs_update_loop())
     asyncio.create_task(recon_update_loop())
     asyncio.create_task(gateway_update_loop())
-    logger.info("[OK] Background update loops started (ADS-B + APRS + Recon + Gateway)")
+    logger.info("[OK] Background update loops started (ADS-B + Recon + Gateway)")
 
     # Start cache cleanup loop
     asyncio.create_task(cache_cleanup_loop())
@@ -1143,13 +1064,17 @@ async def websocket_subghz(websocket: WebSocket):
     await serve_listener(websocket, subghz_listeners, subghz_status)
 
 
+@app.websocket("/ws/aprs")
+async def websocket_aprs(websocket: WebSocket):
+    """Stations of radio amateurs."""
+    await serve_listener(websocket, aprs_listeners, aprs_status)
+
+
 @app.websocket("/ws/{app_id}")
 async def websocket_app(websocket: WebSocket, app_id: str):
     """WebSocket endpoint routing per app"""
     if app_id == "adsb":
         await websocket_adsb(websocket)
-    elif app_id == "aprs":
-        await websocket_aprs(websocket)
     elif app_id == "recon":
         await websocket_recon(websocket)
     elif app_id == "gateway":
@@ -1176,21 +1101,6 @@ async def websocket_adsb(websocket: WebSocket):
         if websocket in connected_websockets:
             connected_websockets.remove(websocket)
         logger.info(f"[OK] WebSocket disconnected (ADS-B). Total clients: {len(connected_websockets)}")
-
-async def websocket_aprs(websocket: WebSocket):
-    """WebSocket handler for APRS app"""
-    await websocket.accept()
-    connected_aprs_websockets.append(websocket)
-    logger.info(f"[OK] WebSocket connected (APRS). Total clients: {len(connected_aprs_websockets)}")
-
-    try:
-        while True:
-            # Keep connection alive (client will receive data from broadcast)
-            await websocket.receive_text()
-    except WebSocketDisconnect:
-        if websocket in connected_aprs_websockets:
-            connected_aprs_websockets.remove(websocket)
-        logger.info(f"[OK] WebSocket disconnected (APRS). Total clients: {len(connected_aprs_websockets)}")
 
 async def websocket_recon(websocket: WebSocket):
     """WebSocket handler for Recon Scanner app"""
@@ -1328,7 +1238,7 @@ def weather_broadcast(block: Optional[bytes]):
 
 
 async def tune_band(name: str, running, band_mhz: float, create, broadcast):
-    """Receive a band with rtl_433, instead of whatever uses the HackRF now; returns the decoder."""
+    """Receive a band or frequency, instead of whatever uses the HackRF now; returns the decoder."""
     async with decoder_lock:
         if active_decoder == name:
             if running.active and running.band_mhz == band_mhz:
@@ -1367,6 +1277,28 @@ async def subghz_tune(band_mhz: float):
     global subghz_decoder
     subghz_decoder = await tune_band('subghz', subghz_decoder, band_mhz, lambda: SubGHzDecoder(
         band_mhz, subghz_transmissions.add), subghz_broadcast)
+
+
+def aprs_status() -> dict:
+    """What the APRS page shows; it gets the stations when the version changes."""
+    return {
+        'type': 'aprs_status',
+        'playing': active_decoder == 'aprs' and aprs_decoder.active,
+        'band_mhz': aprs_decoder.band_mhz if aprs_decoder else None,
+        'version': aprs_stations.version,
+        'packets': aprs_stations.packets,
+        'error': aprs_decoder.error if aprs_decoder else None,
+    }
+
+
+def aprs_broadcast(block: Optional[bytes]):
+    queue_for_listeners(aprs_listeners, block, aprs_status(), aprs_decoder)
+
+
+async def aprs_tune(mhz: float):
+    global aprs_decoder
+    aprs_decoder = await tune_band('aprs', aprs_decoder, mhz, lambda: APRSDecoder(
+        mhz, lambda packet: aprs_stations.add(packet, datetime.now().astimezone().isoformat())), aprs_broadcast)
 
 
 def airband_status() -> dict:
@@ -1790,7 +1722,7 @@ async def get_data_source_mode():
         'active_decoder': active_decoder,
         'decoder_status': decoder_status,
         'gateway_url': gateway_url,
-        'available_decoders': ['adsb', 'aprs', 'recon']
+        'available_decoders': ['adsb', 'recon']
     }
 
 
@@ -1802,11 +1734,11 @@ async def api_start_decoder(decoder_name: str):
     Automatically switches to gateway mode.
     Only ONE decoder can run at a time (HackRF is single-channel).
 
-    decoder_name: adsb, aprs, recon
+    decoder_name: adsb, recon
     """
     global data_source_mode, replay_mode
 
-    valid_decoders = ['adsb', 'aprs', 'recon']
+    valid_decoders = ['adsb', 'recon']
     if decoder_name not in valid_decoders:
         return {'status': 'error', 'message': f'Unknown decoder: {decoder_name}. Available: {valid_decoders}'}
 
@@ -1964,6 +1896,52 @@ async def api_subghz_status():
 async def api_subghz_transmissions():
     """The latest transmissions, the newest first."""
     return {'version': subghz_transmissions.version, 'transmissions': subghz_transmissions.to_list()}
+
+
+# ── APRS API ─────────────────────────────────────────────────────
+
+@app.post("/api/aprs/tune/{mhz}")
+async def api_aprs_tune(mhz: float):
+    """Receive APRS on the frequency of a region, such as 144.8 MHz in Europe."""
+    if mhz not in APRSDecoder.FREQUENCIES:
+        return JSONResponse(status_code=400, content={
+            'status': 'error', 'message': 'Use one of ' + ', '.join(map(str, APRSDecoder.FREQUENCIES))})
+    problem = await gateway_problem()
+    if problem:
+        return problem
+    await aprs_tune(mhz)
+    return {'status': 'ok', 'band_mhz': mhz}
+
+
+@app.post("/api/aprs/stop")
+async def api_aprs_stop():
+    """Stop receiving; leaves other decoders alone."""
+    async with decoder_lock:
+        if active_decoder == 'aprs':
+            await _stop_gateway_decoder()
+    aprs_broadcast(None)
+    return {'status': 'ok'}
+
+
+@app.get("/api/aprs/status")
+async def api_aprs_status():
+    """Frequency, and the version of the list of stations."""
+    return aprs_status()
+
+
+@app.get("/api/aprs/stations")
+async def api_aprs_stations():
+    """All stations and objects heard since the start, the latest first."""
+    return {'version': aprs_stations.version, 'stations': aprs_stations.to_list()}
+
+
+@app.get("/api/aprs/station")
+async def api_aprs_station(name: str):
+    """One station with its track and latest packets."""
+    station = aprs_stations.details(name)
+    if not station:
+        return JSONResponse(status_code=404, content={'status': 'error', 'message': 'Not heard'})
+    return station
 
 
 # ── Airband API ──────────────────────────────────────────────────
@@ -2890,514 +2868,6 @@ async def get_aircraft_history(icao: str, db: Session = Depends(get_db)):
 
     except Exception as e:
         logger.error(f"[ERROR] Failed to get aircraft history: {e}")
-        return JSONResponse(
-            status_code=500,
-            content={"status": "error", "message": str(e)}
-        )
-
-
-# ========== APRS-RX API Endpoints ==========
-
-@app.get("/api/v1/aprs/stations")
-async def get_aprs_stations():
-    """
-    Get all tracked APRS stations.
-
-    Returns list of stations with position, symbol, comment, etc.
-
-    Example:
-        GET /api/v1/aprs/stations
-    """
-    if not aprs_parser:
-        return {'status': 'error', 'message': 'APRS parser not initialized'}
-
-    try:
-        stations_list = aprs_parser.get_stations_list(sort_by='last_seen')
-
-        return {
-            'status': 'ok',
-            'station_count': len(stations_list),
-            'timestamp': datetime.now().isoformat(),
-            'stations': [
-                {
-                    'callsign': st.callsign,
-                    'latitude': st.latitude,
-                    'longitude': st.longitude,
-                    'altitude': st.altitude,
-                    'symbol_table': st.symbol_table,
-                    'symbol_code': st.symbol_code,
-                    'comment': st.comment,
-                    'speed': st.speed,
-                    'heading': st.heading,
-                    'temperature': st.temperature,
-                    'wind_speed': st.wind_speed,
-                    'wind_direction': st.wind_direction,
-                    'packets': st.packets_received,
-                    'last_seen': st.last_seen.isoformat() if st.last_seen else None
-                }
-                for st in stations_list
-            ]
-        }
-    except Exception as e:
-        logger.error(f"[ERROR] Failed to get APRS stations: {e}")
-        return JSONResponse(
-            status_code=500,
-            content={'status': 'error', 'message': str(e)}
-        )
-
-@app.get("/api/v1/aprs/{callsign}/track")
-async def get_aprs_station_track(callsign: str):
-    """
-    Get complete position track for specific APRS station.
-
-    Returns position history for track replay feature.
-
-    Example:
-        GET /api/v1/aprs/N0CALL/track
-    """
-    if not aprs_parser:
-        return {'status': 'error', 'message': 'APRS parser not initialized'}
-
-    try:
-        station = aprs_parser.get_station_by_callsign(callsign)
-
-        if not station:
-            return {
-                'status': 'error',
-                'message': f'Station {callsign} not found'
-            }
-
-        return {
-            'status': 'ok',
-            'callsign': station.callsign,
-            'track': station.get_track(),
-            'waypoint_count': len(station.position_history)
-        }
-
-    except Exception as e:
-        logger.error(f"[ERROR] Failed to get station track: {e}")
-        return JSONResponse(
-            status_code=500,
-            content={'status': 'error', 'message': str(e)}
-        )
-
-
-@app.post("/api/v1/aprs/set_region")
-async def set_aprs_region(data: dict = Body(...)):
-    """
-    Change APRS RX region on PortaPack H2.
-
-    Sends keyboard navigation commands via Serial Console to change
-    the region dropdown in the APRS RX app.
-
-    Request body:
-    {
-        "region_id": 5,
-        "region_name": "EUR"
-    }
-
-    Region mapping (from firmware):
-    0 = MAN (Manual)
-    1 = NA  (144.390 MHz) - North America
-    2 = NZ  (144.575 MHz) - New Zealand
-    3 = JAP (144.640 MHz) - Japan
-    4 = PHI (144.740 MHz) - Philippines
-    5 = EUR (144.800 MHz) - Europe ← Belgium!
-    6 = THA (144.900 MHz) - Thailand
-    7 = AUS (145.175 MHz) - Australia
-    8 = BR  (145.570 MHz) - Brazil
-    9 = ISS (145.825 MHz) - International Space Station
-
-    Example:
-        POST /api/v1/aprs/set_region
-        {"region_id": 5, "region_name": "EUR"}
-    """
-    if not (portapack and portapack.connected):
-        return JSONResponse(
-            status_code=503,
-            content={'status': 'error', 'message': 'PortaPack not connected'}
-        )
-
-    try:
-        region_id = data.get("region_id")
-        region_name = data.get("region_name", "UNKNOWN")
-
-        if region_id is None:
-            return JSONResponse(
-                status_code=400,
-                content={'status': 'error', 'message': 'Field "region_id" is required'}
-            )
-
-        # Validate region ID (0-9)
-        if not isinstance(region_id, int) or region_id < 0 or region_id > 9:
-            return JSONResponse(
-                status_code=400,
-                content={
-                    'status': 'error',
-                    'message': 'region_id must be between 0 and 9'
-                }
-            )
-
-        logger.info(f"[APRS] Changing region to {region_name} (ID: {region_id})")
-
-        # ═══════════════════════════════════════════════════════════════════
-        # STRATEGY: Navigate the region dropdown (options_region)
-        # ═══════════════════════════════════════════════════════════════════
-        #
-        # From firmware analysis (ui_aprs_rx.cpp):
-        #
-        # 1. When app starts (appstart aprsrx):
-        #    - Initial focus is on options_region dropdown (line 71-73)
-        #    - Position: {UI_POS_X(0), UI_POS_Y(0)} (top-left)
-        #    - Default: options_region_id (persisted in settings)
-        #
-        # 2. Region dropdown has on_change handler (line 97-126):
-        #    - When region changes, frequency AUTOMATICALLY updates!
-        #    - Example: region 9 (ISS) → field_frequency.set_value(145825000)
-        #    - receiver_model.set_target_frequency() is called automatically
-        #
-        # 3. Navigation:
-        #    - UP arrow: Previous region
-        #    - DOWN arrow: Next region
-        #    - Wraps around (0 ↔ 9)
-        #
-        # We DON'T need to:
-        #   ❌ Navigate to frequency field
-        #   ❌ Type frequency digits
-        #   ❌ Press ENTER
-        #
-        # We just need to:
-        #   ✅ Read current region from screen
-        #   ✅ Calculate delta (target - current)
-        #   ✅ Press UP/DOWN the right number of times
-        #   ✅ Frequency updates AUTOMATICALLY!
-        #
-        # ═══════════════════════════════════════════════════════════════════
-
-        # Region names as they appear on screen (3 chars)
-        region_names_on_screen = {
-            0: "MAN", 1: "NA ", 2: "NZ ", 3: "JAP", 4: "PHI",
-            5: "EUR", 6: "THA", 7: "AUS", 8: "BR ", 9: "ISS"
-        }
-
-        # Region frequencies (for logging/verification)
-        region_frequencies = {
-            0: 144800000, 1: 144390000, 2: 144575000, 3: 144640000, 4: 144740000,
-            5: 144800000, 6: 144900000, 7: 145175000, 8: 145570000, 9: 145825000
-        }
-
-        # Step 1: Use accessibility_readall to find current focus
-        # This is ROBUST - works even if user touched H2 screen!
-        logger.info("[APRS] Reading UI elements to find focused field...")
-        accessibility_resp = portapack.send_command("accessibility_readall")
-        await asyncio.sleep(0.3)
-
-        # Find which UI element has focus
-        # accessibility_readall returns format like:
-        # "OptionsField options_region MAN focused"
-        # "FrequencyField field_frequency 144800000"
-        focused_on_region = False
-        focused_on_frequency = False
-
-        if accessibility_resp:
-            lines = accessibility_resp.split('\n')
-            for line in lines:
-                if 'focused' in line.lower():
-                    if 'options_region' in line.lower() or 'region' in line.lower():
-                        focused_on_region = True
-                        logger.info("[APRS] Focus is on region field")
-                    elif 'frequency' in line.lower():
-                        focused_on_frequency = True
-                        logger.info("[APRS] Focus is on frequency field")
-                    break
-
-        logger.info(f"[APRS] Target: {region_name} (ID: {region_id}, {freq_mhz} MHz)")
-
-        # Step 2: Navigate to frequency field based on current focus
-        # UI layout: [MAN] → [144.8000] → [other fields...]
-
-        logger.info(f"[APRS] Navigating to frequency field...")
-
-        if focused_on_frequency:
-            # Already on frequency field - just open keyboard
-            logger.info("[APRS] Already on frequency field, opening keyboard...")
-        elif focused_on_region:
-            # On region field - move RIGHT to frequency field
-            logger.info("[APRS] On region field, moving RIGHT to frequency...")
-            resp1 = portapack.send_command("keyboard RIGHT")
-            logger.debug(f"[CMD] RIGHT -> {resp1[:30] if resp1 else 'ok'}")
-            await asyncio.sleep(0.2)
-        else:
-            # Unknown position - try moving RIGHT (assumes we're at or before frequency field)
-            logger.warning("[APRS] Unknown focus position, trying RIGHT navigation...")
-            resp1 = portapack.send_command("keyboard RIGHT")
-            logger.debug(f"[CMD] RIGHT -> {resp1[:30] if resp1 else 'ok'}")
-            await asyncio.sleep(0.2)
-
-        # ENTER to open frequency keyboard
-        resp2 = portapack.send_command("keyboard ENTER")
-        logger.debug(f"[CMD] ENTER (open keyboard) -> {resp2[:30] if resp2 else 'ok'}")
-        await asyncio.sleep(0.5)  # Wait for keyboard to open
-
-        # Type frequency (in Hz format: 145825000)
-        freq_str = str(target_freq)
-        logger.info(f"[APRS] Typing frequency: {freq_str} Hz ({freq_mhz} MHz)")
-
-        for digit in freq_str:
-            resp = portapack.send_command(f"keyboard {digit}")
-            logger.debug(f"[CMD] {digit} -> {resp[:30] if resp else 'ok'}")
-            await asyncio.sleep(0.1)
-
-        # ENTER to confirm
-        await asyncio.sleep(0.2)
-        resp3 = portapack.send_command("keyboard ENTER")
-        logger.debug(f"[CMD] ENTER (confirm) -> {resp3[:30] if resp3 else 'ok'}")
-        await asyncio.sleep(0.5)
-
-        # Step 4: Verify change (read screen again)
-        await asyncio.sleep(0.3)
-        screen_resp_after = portapack.send_command("screenframe")
-        await asyncio.sleep(0.2)
-
-        verified = False
-        if screen_resp_after:
-            lines = screen_resp_after.split('\n')
-            if lines:
-                first_line = lines[0].strip() if lines[0] else ""
-                region_text = first_line[:3]
-                expected_text = region_names_on_screen.get(region_id, "").strip()
-                if region_text == expected_text:
-                    verified = True
-
-        target_freq = region_frequencies.get(region_id, 144800000)
-        freq_mhz = f"{target_freq/1000000:.3f}"
-
-        if verified:
-            logger.info(f"[OK] Region changed to {region_name} (ID: {region_id}, {freq_mhz} MHz) ✓")
-        else:
-            logger.warning(f"[WARNING] Region change completed but verification failed")
-
-        logger.info(f"[OK] Region changed to {region_name} (ID: {region_id}, {freq_mhz} MHz)")
-
-        # Log activity
-        log_activity(
-            action="aprs_region_changed",
-            details=json.dumps({
-                "region_id": region_id,
-                "region_name": region_name
-            })
-        )
-
-        return {
-            'status': 'ok',
-            'region_id': region_id,
-            'region_name': region_name,
-            'message': f'Region changed to {region_name}'
-        }
-
-    except Exception as e:
-        logger.error(f"[ERROR] Failed to change region: {e}")
-        return JSONResponse(
-            status_code=500,
-            content={'status': 'error', 'message': str(e)}
-        )
-
-
-@app.post("/api/v1/app/{app_id}/note")
-async def create_user_note(
-    app_id: str,
-    data: dict = Body(...),
-    db: Session = Depends(get_db)
-):
-    """
-    Create user note for a record.
-
-    Request body:
-    {
-        "record_type": "aircraft",
-        "record_id": "76CEF3",
-        "note_text": "This is a regular Brussels-London flight"
-    }
-
-    Example:
-        POST /api/v1/app/adsb/note
-    """
-    try:
-        record_type = data.get("record_type")
-        record_id = data.get("record_id")
-        note_text = data.get("note_text")
-
-        if not all([record_type, record_id, note_text]):
-            return JSONResponse(
-                status_code=400,
-                content={
-                    "status": "error",
-                    "message": "Fields 'record_type', 'record_id', 'note_text' are required"
-                }
-            )
-
-        note = UserNote(
-            app_id=app_id,
-            user_id="default",
-            record_type=record_type,
-            record_id=record_id,
-            note_text=note_text
-        )
-        db.add(note)
-        db.commit()
-
-        logger.info(f"[OK] Note created: {app_id}/{record_type}/{record_id}")
-
-        return {
-            "status": "ok",
-            "note_id": note.id,
-            "app_id": app_id,
-            "record_type": record_type,
-            "record_id": record_id,
-            "created_at": note.created_at.isoformat() if note.created_at else None
-        }
-
-    except Exception as e:
-        db.rollback()
-        logger.error(f"[ERROR] Failed to create note: {e}")
-        return JSONResponse(
-            status_code=500,
-            content={"status": "error", "message": str(e)}
-        )
-
-
-# @anchor: looking-glass-get-settings
-@app.get("/api/v1/app/looking-glass/settings")
-async def get_looking_glass_settings(db: Session = Depends(get_db)):
-    """
-    Get all Looking Glass settings from database.
-
-    Returns: dict with keys matching setting names
-    Example: {"sample_rate": 20000000, "db_range_min": -120, ...}
-    """
-    try:
-        settings = db.query(AppSetting).filter(
-            AppSetting.app_id == 'looking-glass',
-            AppSetting.user_id == 'default'
-        ).all()
-
-        # Return empty dict if no settings (first run)
-        if not settings:
-            return {}
-
-        # Decode JSON values and return as dict
-        result = {}
-        for setting in settings:
-            result[setting.key] = json.loads(setting.value)
-
-        return result
-
-    except Exception as e:
-        logger.error(f"[ERROR] Failed to get Looking Glass settings: {e}")
-        return JSONResponse(
-            status_code=500,
-            content={"status": "error", "message": str(e)}
-        )
-
-
-# @anchor: looking-glass-save-settings
-@app.post("/api/v1/app/looking-glass/settings")
-async def save_looking_glass_settings(data: dict = Body(...), db: Session = Depends(get_db)):
-    """
-    Save Looking Glass settings to database.
-
-    Args:
-        data: dict with setting key-value pairs
-        Example: {"sample_rate": 10000000, "color_palette": "hot"}
-
-    Returns: {"success": True, "updated": <count>}
-    """
-    try:
-        updated_count = 0
-
-        for key, value in data.items():
-            # Find existing setting
-            setting = db.query(AppSetting).filter(
-                AppSetting.app_id == 'looking-glass',
-                AppSetting.user_id == 'default',
-                AppSetting.key == key
-            ).first()
-
-            if setting:
-                # Update existing
-                setting.value = json.dumps(value)
-                setting.updated_at = datetime.utcnow()
-            else:
-                # Create new
-                setting = AppSetting(
-                    app_id='looking-glass',
-                    user_id='default',
-                    key=key,
-                    value=json.dumps(value)
-                )
-                db.add(setting)
-
-            updated_count += 1
-
-        db.commit()
-        logger.info(f"[OK] Looking Glass settings saved: {updated_count} settings")
-
-        return {"success": True, "updated": updated_count}
-
-    except Exception as e:
-        db.rollback()
-        logger.error(f"[ERROR] Failed to save Looking Glass settings: {e}")
-        return JSONResponse(
-            status_code=500,
-            content={"status": "error", "message": str(e)}
-        )
-
-
-# @anchor: looking-glass-init-settings
-@app.post("/api/v1/app/looking-glass/settings/init")
-async def init_looking_glass_settings(db: Session = Depends(get_db)):
-    """
-    Initialize Looking Glass settings with defaults if not present.
-    Idempotent - safe to call multiple times.
-    """
-    try:
-        defaults = {
-            "sample_rate": 20000000,
-            "db_range_min": -120,
-            "db_range_max": 0,
-            "color_palette": "blue-red",
-            "frequency": 100000000
-        }
-
-        created_count = 0
-
-        for key, value in defaults.items():
-            # Check if setting exists
-            existing = db.query(AppSetting).filter(
-                AppSetting.app_id == 'looking-glass',
-                AppSetting.user_id == 'default',
-                AppSetting.key == key
-            ).first()
-
-            if not existing:
-                # Create with default value
-                setting = AppSetting(
-                    app_id='looking-glass',
-                    user_id='default',
-                    key=key,
-                    value=json.dumps(value)
-                )
-                db.add(setting)
-                created_count += 1
-
-        db.commit()
-        logger.info(f"[OK] Looking Glass settings initialized: {created_count} defaults created")
-
-        return {"success": True, "created": created_count}
-
-    except Exception as e:
-        db.rollback()
-        logger.error(f"[ERROR] Failed to initialize Looking Glass settings: {e}")
         return JSONResponse(
             status_code=500,
             content={"status": "error", "message": str(e)}
