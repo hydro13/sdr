@@ -9,14 +9,22 @@ from collections import Counter, deque
 from typing import List, Optional
 
 import numpy as np
+from scipy import fft as scipy_fft
 
-BIN = 60                        # samples, 50 µs at 1.2 MS/s, for finding bursts
-THRESHOLD = 4.0                 # times the noise, 6 dB
+SIZE = 256                      # samples per spectrum: 4.7 kHz per step at 1.2 MS/s
+SLOTS = 4                       # spectra per cell, 0.85 ms, in which a signal is looked for
+CELLS = 32                      # cells that are looked at together, 27 ms
+THRESHOLD = 8.0                 # times the noise at the same frequency, 9 dB
+HALF_BAND = 400_000             # Hz on each side that is looked at
 QUIET = 0.15                    # seconds without signal that end a burst
-MIN_ON = 0.001                  # seconds of signal within a burst
-MIN_LENGTH = 0.003
+# Motors and power supplies give lone short pulses. A piece without longer gaps is a signal
+# when it is on for some cells in a row, or often enough.
+GAP = 0.02                      # seconds
+MIN_ROW = 4                     # cells, 3.4 ms
+MIN_CELLS = 12
 MAX_KEPT = 1.0                  # seconds of samples kept to look at
-NOISE_BLOCKS = 30               # the noise is the quietest of so many blocks
+NOISE_TIME = 3.0                # seconds; what is always there becomes part of the noise
+REFERENCE = 50_000              # Hz, the strength is compared with the noise in this width
 SMOOTHING = 24                  # samples, 20 µs, for measuring pulses
 SHORTEST_PULSE = 80e-6
 PICTURE_RUNS = 160              # pulses and gaps for the picture on the page
@@ -24,81 +32,122 @@ MIN_REPEATS = 3                 # a code counts when it is read so many times
 
 
 class Bursts:
-    """Finds the bursts in a stream of samples."""
+    """
+    Finds the bursts in a stream of samples. Every frequency is compared with its own noise,
+    as in a waterfall: most signals are narrow, and drown in the noise of the whole band.
+    """
 
     def __init__(self, rate: int):
         self.rate = rate
         self.position = 0                       # samples seen
         self._rest = np.zeros(0, np.complex64)
-        self._noise = deque(maxlen=NOISE_BLOCKS)
-        self._before = np.zeros(0, np.complex64)
-        self._parts: List[np.ndarray] = []      # samples of the burst that is going on
-        self._kept = 0
-        self._start: Optional[int] = None       # of the burst, in samples
-        self._end = 0
-        self._on_bins = 0
+        self._window = np.hanning(SIZE).astype(np.float32)
+        self._used = np.abs(np.fft.fftfreq(SIZE, 1 / rate)) < HALF_BAND
+        self._noise = deque(maxlen=int(NOISE_TIME * rate / (SIZE * SLOTS * CELLS)))
+        self._recent = deque()                  # (position, samples) of a bit more than MAX_KEPT
+        self._piece: Optional[dict] = None      # start and end in samples, cells, row, power
+        self._burst: Optional[dict] = None      # start and end in samples, power, samples
 
     def process(self, samples: np.ndarray) -> List[dict]:
         """Take in samples; returns the bursts that ended."""
         x = np.concatenate((self._rest, samples))
-        count = len(x) // BIN
-        self._rest = x[count * BIN:]
-        if not count:
-            return []
-        x = x[:count * BIN]
-        power = np.mean(np.abs(x.reshape(-1, BIN)) ** 2, axis=1)
-        self._noise.append(float(np.percentile(power, 20)))
-        noise = float(np.median(self._noise))
-        on = np.flatnonzero(power > noise * THRESHOLD)
+        size = SIZE * SLOTS * CELLS
+        count = len(x) // size
+        self._rest = x[count * size:]
+        return [burst for i in range(count) for burst in self._look(x[i * size:(i + 1) * size])]
+
+    def _look(self, x: np.ndarray) -> List[dict]:
+        power = np.abs(scipy_fft.fft(x.reshape(-1, SIZE) * self._window, axis=1)) ** 2
+        self._noise.append(np.median(power, axis=0) / np.log(2))        # its average, for noise
+        noise = np.percentile(self._noise, 25, axis=0)
+        cells = power.reshape(CELLS, SLOTS, SIZE).mean(axis=1)
+        ratio = cells / np.maximum(noise, 1e-12)
+        ratio = (ratio + np.roll(ratio, 1, axis=1) + np.roll(ratio, -1, axis=1)) / 3
+        on = np.flatnonzero(np.any(ratio[:, self._used] > THRESHOLD, axis=1))
+
+        self._recent.append((self.position, x))
+        while self._recent[0][0] < self.position - (MAX_KEPT + 4 * QUIET) * self.rate:
+            self._recent.popleft()
+        step = SIZE * SLOTS
         ended = []
-        quiet_bins = int(QUIET * self.rate / BIN)
-        groups = np.split(on, np.flatnonzero(np.diff(on) > quiet_bins) + 1) if len(on) else []
-        used = 0                                # samples of x already given to a burst
-        for group in groups:
-            first = self.position + int(group[0]) * BIN
-            if self._start is not None and first - self._end > quiet_bins * BIN:
-                ended += self._finish(noise)
-            if self._start is None:
-                self._start, self._on_bins = first, 0
-                used = int(group[0]) * BIN
-                self._parts, self._kept = [], 0
-            self._end = self.position + int(group[-1] + 1) * BIN
-            self._on_bins += len(group)
-            stop = int(group[-1] + 1) * BIN
-            self._keep(x[used:stop])
-            used = stop
+        for cell in on:
+            first = self.position + int(cell) * step
+            ended += self._pass(first, noise)
+            above = np.maximum(cells[cell] - noise, 0) * self._used
+            piece = self._piece
+            if piece is None:
+                piece = self._piece = {'start': first, 'end': first, 'cells': 0, 'row': 0, 'power': 0}
+            piece['row'] = piece['row'] + 1 if piece['end'] == first else 1
+            piece['end'] = first + step
+            piece['cells'] += 1
+            piece['power'] = piece['power'] + above
+            if piece.get('signal'):
+                self._burst['power'] = self._burst['power'] + above
+            elif piece['row'] >= MIN_ROW or piece['cells'] >= MIN_CELLS:
+                piece['signal'] = True
+                if self._burst is None:
+                    self._burst = {'start': piece['start'], 'power': 0, 'samples': None}
+                self._burst['power'] = self._burst['power'] + piece['power']
+            if piece.get('signal'):
+                self._burst['end'] = piece['end']
         self.position += len(x)
-        if self._start is not None:
-            if self.position - self._end > quiet_bins * BIN:
-                ended += self._finish(noise)
-            else:
-                self._keep(x[used:])            # the gap may turn out to be part of the burst
+        ended += self._pass(self.position, noise)
+        burst = self._burst
+        if burst and burst['samples'] is None and self.position - burst['start'] > MAX_KEPT * self.rate:
+            burst['samples'] = self._samples(burst['start'], burst['start'] + int(MAX_KEPT * self.rate))
         return ended
 
-    def _keep(self, samples: np.ndarray):
-        room = int(MAX_KEPT * self.rate) - self._kept
-        if room > 0 and len(samples):
-            self._parts.append(samples[:room].copy())
-            self._kept += len(self._parts[-1])
+    def _pass(self, now: int, noise: np.ndarray) -> List[dict]:
+        """Nothing was heard until now: end the piece, and the burst, when that is long enough."""
+        if self._piece and now - self._piece['end'] > GAP * self.rate:
+            self._piece = None
+        if self._burst and now - self._burst['end'] > QUIET * self.rate:
+            burst, self._burst = self._burst, None
+            return [self._measure(burst, noise)]
+        return []
 
-    def _finish(self, noise: float) -> List[dict]:
-        start, self._start = self._start, None
-        length = (self._end - start) / self.rate
-        if length < MIN_LENGTH or self._on_bins * BIN < MIN_ON * self.rate:
-            return []
-        samples = np.concatenate(self._parts)[:self._end - start]
-        self._parts = []
-        return [{'start': start / self.rate, 'end': self._end / self.rate, **describe(samples, self.rate, noise)}]
+    def _samples(self, start: int, end: int) -> np.ndarray:
+        return np.concatenate([x[max(start - at, 0):end - at] for at, x in self._recent
+                               if at < end and at + len(x) > start])
+
+    def _measure(self, burst: dict, noise: np.ndarray) -> dict:
+        samples = burst['samples']
+        if samples is None:
+            samples = self._samples(burst['start'], burst['end'])
+        density = float(np.mean(noise[self._used]) / np.sum(self._window ** 2) / self.rate)     # per Hz
+        hz, half_width = where(burst['power'], self.rate)
+        return {'start': burst['start'] / self.rate, 'end': burst['end'] / self.rate,
+                **describe(samples, self.rate, density, hz, half_width)}
 
 
-def describe(samples: np.ndarray, rate: int, noise: float) -> dict:
+def where(power: np.ndarray, rate: int):
+    """Middle and half the width (Hz) of a signal, from its strength per frequency."""
+    frequencies = np.fft.fftfreq(len(power), 1 / rate)
+    strong = power > power.max() / 10           # both tones for FSK
+    low, high = frequencies[strong].min(), frequencies[strong].max()
+    return float((low + high) / 2), float((high - low) / 2)
+
+
+def only(samples: np.ndarray, rate: int, hz: float, half_width: float):
+    """The samples of one channel, moved to 0 Hz; also the width in Hz of its noise."""
+    size = scipy_fft.next_fast_len(len(samples))
+    frequencies = np.abs(scipy_fft.fftfreq(size, 1 / rate))
+    shape = np.clip((1.5 * half_width - frequencies) / half_width + 0.5, 0, 1).astype(np.float32)
+    shifted = samples * np.exp(-2j * np.pi * hz / rate * np.arange(len(samples)))
+    channel = scipy_fft.ifft(scipy_fft.fft(shifted, size) * shape)[:len(samples)]
+    return channel, float(np.mean(shape ** 2) * rate)
+
+
+def describe(samples: np.ndarray, rate: int, density: float, hz: float, half_width: float) -> dict:
     """Frequency (Hz from the middle), strength, kind, pulses and code of a burst."""
+    samples, width = only(samples, rate, hz, max(half_width, 10_000) + 10_000)
+    noise = density * width
     amplitude = np.sqrt(np.convolve(np.abs(samples) ** 2, np.ones(SMOOTHING) / SMOOTHING, 'same'))
-    high = float(np.percentile(amplitude[amplitude > 2 * np.sqrt(noise)], 60)) if \
-        np.any(amplitude > 2 * np.sqrt(noise)) else float(amplitude.max())
+    clear = amplitude[amplitude > 2 * np.sqrt(noise)]
+    high = float(np.percentile(clear, 60)) if len(clear) else float(amplitude.max())
     on = amplitude > (high + np.sqrt(noise)) / 2
     runs = clean_runs(on, rate)
-    signal = samples[on[:len(samples)]]
+    signal = samples[on]
 
     size = 1024
     blocks = signal[:len(signal) // size * size].reshape(-1, size)[:400]
@@ -107,16 +156,16 @@ def describe(samples: np.ndarray, rate: int, noise: float) -> dict:
     power = np.mean(np.abs(np.fft.fft(blocks * np.hanning(size), axis=1)) ** 2, axis=0)
     frequencies = np.fft.fftfreq(size, 1 / rate)
     strong = power > power.max() / 10           # the middle of both tones for FSK
-    hz = float(np.sum(frequencies[strong] * power[strong]) / np.sum(power[strong]))
+    middle = float(np.sum(frequencies[strong] * power[strong]) / np.sum(power[strong]))
 
-    share = float(np.mean(on))
-    if share < 0.85:
+    if float(np.mean(on)) < 0.85:
         kind = 'pulses'
     else:
         kind = 'FSK' if np.ptp(frequencies[strong]) > 10_000 else 'carrier'
+    strength = max(high ** 2 - noise, 1e-12) / max(density * REFERENCE, 1e-15)
     return {
-        'hz': hz,
-        'strength_db': float(10 * np.log10(max(high ** 2 / max(noise, 1e-12), 1e-3))),
+        'hz': hz + middle,
+        'strength_db': float(10 * np.log10(max(strength, 1e-3))),
         'kind': kind,
         'pulses_us': [round(length * 1e6 / rate) for length in runs[:PICTURE_RUNS]],
         'code': read_code(runs, rate) if kind == 'pulses' else None,

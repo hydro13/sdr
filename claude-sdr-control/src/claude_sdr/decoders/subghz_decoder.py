@@ -16,6 +16,7 @@ from .rtl_433_decoder import Rtl433Decoder
 
 MARGIN = 0.1                    # seconds between the clocks of rtl_433 and the bursts
 REMEMBERED = 10.0               # seconds to wait for the other one
+MIN_STRENGTH = 18               # dB; rtl_433 misreads weaker transmissions
 
 
 class SubGHzDecoder(Rtl433Decoder):
@@ -60,7 +61,7 @@ class SubGHzDecoder(Rtl433Decoder):
         for transmission in self._recent:
             if transmission['start'] - MARGIN <= at <= transmission['end'] + MARGIN:
                 # The first counts: some devices fit more than one description
-                if transmission['device'] is None:
+                if transmission['device'] is None and transmission['strength_db'] >= MIN_STRENGTH:
                     transmission['device'] = message
                     self._on_transmission(transmission)
                 return

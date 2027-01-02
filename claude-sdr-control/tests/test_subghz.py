@@ -67,8 +67,20 @@ def test_simple_remote(code, short, snr_db, block):
     assert burst['code']['bit_us'] == pytest.approx(4 * short, rel=0.03)
     assert burst['start'] == pytest.approx(0.3, abs=0.002)
     assert burst['hz'] == pytest.approx(30_000, abs=1500)
-    assert burst['strength_db'] == pytest.approx(snr_db, abs=2)
+    assert burst['strength_db'] == pytest.approx(snr_db + 13.8, abs=2)      # in 50 kHz instead of 1.2 MHz
     assert burst['kind'] == 'pulses' and burst['pulses_us'][0] == pytest.approx(short * (3 if code >> 23 else 1), abs=25)
+
+
+@pytest.mark.parametrize('snr_db', [0, -5])
+def test_weak_signals(snr_db):
+    """Visible in the waterfall, but weaker than the noise of the whole band."""
+    remote, = find(in_band(stretch(simple_remote(0xA5C3F2)), snr_db=snr_db))
+    assert remote['hz'] == pytest.approx(30_000, abs=2000)
+    assert snr_db < 0 or remote['code']['hex'] == 'A5C3F2'
+    tones = np.random.default_rng(3).integers(0, 2, 240).repeat(300) * 2 - 1
+    key, = find(in_band(np.exp(2j * np.pi * np.cumsum(tones * 20_000 / RATE)), snr_db=snr_db, hz=-200_000))
+    assert key['hz'] == pytest.approx(-200_000, abs=6000)
+    assert key['end'] - key['start'] == pytest.approx(0.06, abs=0.004)
 
 
 def test_two_presses_are_two_bursts():
@@ -92,6 +104,20 @@ def test_noise_and_random_pulses():
         rng = np.random.default_rng(seed)
         pulses = rng.integers(0, 2, 900).repeat(rng.integers(200, 500)).astype(float)[:RATE]
         assert all(burst['code'] is None for burst in find(in_band(pulses, seed=seed)))
+
+
+def test_interference():
+    """Lone short pulses are left out, and do not lengthen a transmission between them."""
+    rng = np.random.default_rng(6)
+    pulses = np.zeros(6 * RATE)
+    for start in np.cumsum(rng.integers(1, 30, 150)) * 4056:        # multiples of 3.38 ms
+        pulses[start:start + 240] = 1
+    noisy = in_band(pulses[:5 * RATE], 6, start=0, snr_db=10, hz=190_000)
+    assert find(noisy) == []
+    remote = in_band(stretch(simple_remote(0xA5C3F2, repeats=4)), 6, start=3, snr_db=40, strength=0.3)
+    burst, = find(noisy + remote)
+    assert burst['start'] == pytest.approx(3, abs=0.03) and burst['end'] - burst['start'] < 0.25
+    assert burst['code']['hex'] == 'A5C3F2'
 
 
 def test_long_carrier_ends():
