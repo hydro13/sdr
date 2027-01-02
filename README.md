@@ -54,9 +54,9 @@ The antenna position in these pictures is an example: Brussels Airport.
 
 These pages are shown with example data, not with received signals:
 
-| RDS Decoder | Weather Station | Recon Scanner |
+| FM Radio | Weather Station | Recon Scanner |
 |-------------|-----------------|---------------|
-| ![RDS](screenshots/screenshot-rds.jpg) | ![Weather](screenshots/screenshot-weatherstation.jpg) | ![Recon](screenshots/screenshot-recon.jpg) |
+| ![FM Radio](screenshots/screenshot-fm.jpg) | ![Weather](screenshots/screenshot-weatherstation.jpg) | ![Recon](screenshots/screenshot-recon.jpg) |
 
 | SubGHz | APRS-RX |
 |--------|---------|
@@ -73,10 +73,10 @@ These pages are shown with example data, not with received signals:
 ### Core Capabilities
 - **Live ADS-B Aircraft Tracking** -- Map with trails colored by altitude, distance and direction, range per antenna setup, flight history with replay, statistics, and alerts
 - **Airband** -- Listen to pilots and air traffic control (AM, 118-137 MHz, 25 and 8.33 kHz channels) in the browser, with a waterfall to click on, squelch and the channels of some 8,400 airports in more than 200 countries ([OurAirports](https://ourairports.com/data/), public domain)
-- **FM Radio** -- Tune and listen to FM broadcast stations (87.5-108 MHz) directly in the browser
+- **FM Radio** -- Tune and listen to FM broadcast stations (87.5-108 MHz) directly in the browser, with station names, song titles (RDS), a scan for stations and a waterfall
 - **HackRF Gateway** -- Direct USB IQ streaming from HackRF One with multi-client WebSocket access
 - **Serial Gateway** -- Multi-client WebSocket access to PortaPack H2 serial console
-- **8 IQ Decoders** -- Real-time signal processing pipelines for ADS-B, RDS, Weather, SubGHz, APRS, Recon, FM Audio, and Airband
+- **7 IQ Decoders** -- Real-time signal processing pipelines for ADS-B, Weather, SubGHz, APRS, Recon, FM radio with RDS, and Airband
 
 ### Advanced Features
 - **AI-Powered Control** -- Claude Code integration for intelligent SDR automation
@@ -261,8 +261,8 @@ HackRF One (USB) → Gateway (ws://5053) → IQ Decoder → Parser → Dashboard
                                     ┌───────┴───────┐
                                     │  7 Decoders:  │
                                     │  - ADS-B      │
-                                    │  - FM Audio   │
-                                    │  - RDS        │
+                                    │  - FM + RDS   │
+                                    │  - Airband    │
                                     │  - Weather    │
                                     │  - APRS       │
                                     │  - Recon      │
@@ -275,9 +275,8 @@ HackRF One (USB) → Gateway (ws://5053) → IQ Decoder → Parser → Dashboard
 | Module | Frequency | Description | Status |
 | ------ | --------- | ----------- | ------ |
 | `adsb` | 1090 MHz | Aircraft tracking via ADS-B/Mode-S | **Production** |
-| `fm-radio` | 87.5-108 MHz | FM broadcast radio with browser audio | **Development** |
+| `fm` | 87.5-108 MHz | FM radio with browser audio, station names and radio text (RDS), and a scan for stations | **Development** |
 | `airband` | 118-137 MHz | Live aviation voice (AM) with browser audio | **Development** |
-| `rds` | 87.5-108 MHz | FM RDS data decoding (station names, text) | Active |
 | `recon` | Sweep | Frequency reconnaissance and signal scanning | Active |
 | `weatherstation` | 433/868 MHz | OOK/ASK weather sensor reception | Active |
 | `subghz` | 300-928 MHz | Sub-GHz protocol decoding | Active |
@@ -340,19 +339,19 @@ sdr/
     │   ├── airport_archive.py         # The same for every airport, from the worldwide archive
     │   ├── aircraft_lights.py         # Lamps of every type of aircraft, for the night photos
     │   ├── night_photo.py             # Weather and videos for the night photos
+    │   ├── rds.py                     # RDS: station name and text from an FM signal
     │   ├── beast_output.py            # Received messages for other programs (port 30005)
     │   ├── decoders/                  # IQ signal decoders (7 decoders)
     │   │   ├── base.py                # Base decoder (Gateway WebSocket client)
     │   │   ├── adsb_decoder.py        # 1090 MHz Mode-S demodulation
     │   │   ├── airband_decoder.py     # Aviation voice (AM) → 48kHz PCM audio
-    │   │   ├── fm_audio_decoder.py    # FM broadcast → 48kHz PCM audio
-    │   │   ├── rds_decoder.py         # FM RDS subcarrier extraction
+    │   │   ├── fm_decoder.py          # FM broadcast → 48kHz PCM audio, scan for stations
+    │   │   ├── tuned_decoder.py       # Shared by airband and FM: one channel, waterfall
     │   │   ├── weather_decoder.py     # 433/868 MHz OOK/ASK
     │   │   ├── aprs_decoder.py        # 144.8 MHz Bell 202 AFSK
     │   │   └── recon_decoder.py       # Frequency sweep + FFT
     │   ├── parsers/                   # Data parsers
     │   │   ├── adsb.py
-    │   │   ├── rds.py
     │   │   ├── weatherstation.py
     │   │   ├── subghz.py
     │   │   ├── recon.py
@@ -363,13 +362,14 @@ sdr/
     │
     ├── static/                        # Web dashboards
     │   ├── dashboard.html             # Main dashboard
-    │   ├── fm-radio.html              # FM Radio player
+    │   ├── fm.html/.js                # FM radio with RDS
+    │   ├── airband.html/.js           # Aviation voice
+    │   ├── listen.js/.css, waterfall.js  # Shared by airband and FM radio
     │   ├── adsb-dashboard.html/.css/.js  # ADS-B aircraft tracking
     │   ├── airport-routes.html/.css/.js  # Routes around Brussels Airport in 3D
     │   ├── airport-night.js           # Night photos and time-lapses of the routes
     │   ├── airport-clip.js, video-maker.js  # Camera paths and recordings; making videos
     │   ├── night-sky.js, night-land.js   # Stars, planets and moon; land and lamps
-    │   ├── rds-dashboard.html         # RDS decoder display
     │   ├── recon-dashboard.html       # Recon scanner
     │   ├── weatherstation-dashboard.html
     │   ├── subghz-dashboard.html
@@ -378,7 +378,7 @@ sdr/
     │
     └── apps/                          # Per-app development docs
         ├── adsb/
-        ├── rds/
+        ├── fm/
         ├── recon/
         ├── weatherstation/
         └── ...
@@ -393,8 +393,7 @@ sdr/
 - **Serial Gateway** — Reliable PortaPack H2 serial console access
 
 ### Active Development
-- **FM Radio** — Browser-based audio streaming (functional, being refined)
-- **RDS Decoder** — FM RDS data extraction (working, needs UI improvements)
+- **FM Radio** — Sound, station names and radio text (RDS) received directly with a HackRF
 - **Recon Scanner** — Frequency reconnaissance and signal detection
 - **Weather Station** — OOK/ASK weather sensor decoding
 - **APRS-RX** — Amateur radio packet reception (through the PortaPack; the HackRF decoder does not decode packets yet)

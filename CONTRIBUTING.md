@@ -107,7 +107,7 @@ Before contributing, please:
 Each radio application has its own development documentation:
 
 - `claude-sdr-control/apps/adsb/` — ADS-B aircraft tracking
-- `claude-sdr-control/apps/fm-radio/` — FM broadcast radio
+- `claude-sdr-control/apps/fm/` — FM broadcast radio
 - `claude-sdr-control/apps/rds/` — RDS data decoding
 - `claude-sdr-control/apps/recon/` — Frequency scanning
 - And more...

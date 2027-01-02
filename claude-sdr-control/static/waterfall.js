@@ -1,13 +1,9 @@
-// Waterfall of the airband page: everything the HackRF receives around the channel.
+// Waterfall of the airband and FM radio pages: everything the HackRF receives around the
+// channel. See PAGE in those pages.
 'use strict';
 
 const MAX_ROWS = 800;                               // 80 seconds
 const ROW_HEIGHT = 2;                               // pixels
-const NEAR_HZ = 200e3;
-const STEP_HZ = 25000 / 3;
-const CLICK_PIXELS = 7;
-const PEAK_LEVEL = 65;                              // 8 dB above the noise, see airband_decoder.py
-const PEAK_ROWS = 50;                               // 5 seconds
 
 const view = $('waterfall');
 const draw = view.getContext('2d', { alpha: false });
@@ -21,23 +17,9 @@ const COLORS = Array.from({ length: 256 }, (_, level) => {
         .map(c => Math.round(255 * Math.max(0, Math.min(1, c))));
 });
 
-// 118.000 and 118.005 are the same frequency, see channel_to_hz in airband_decoder.py
-const channelHz = ch => {
-    const khz = toKhz(ch);
-    return (khz - khz % 25) * 1000 + { 0: 0, 5: 0, 10: STEP_HZ, 15: 2 * STEP_HZ }[khz % 25];
-};
-
-function channelAt(hz) {
-    const step = Math.round(hz / STEP_HZ);
-    const base = Math.floor(step / 3) * 25;
-    const names = [[0, 5], [10], [15]][step % 3].map(extra => base + extra);
-    const khz = names.find(name => nameOf(format(name))) ?? names[0];
-    return isChannel(khz) ? format(khz) : null;
-}
-
 function range() {
-    const span = near || !rows.length ? NEAR_HZ : (rows[0].levels.length - 1) * rows[0].binHz;
-    const center = near || !rows.length ? channelHz(channel) : rows[0].center;
+    const span = near || !rows.length ? PAGE.nearHz : (rows[0].levels.length - 1) * rows[0].binHz;
+    const center = near || !rows.length ? PAGE.channelHz(channel) : rows[0].center;
     return { from: center - span / 2, perPixel: span / view.width };
 }
 
@@ -67,17 +49,17 @@ function paintScale() {
     const { from, perPixel } = range();
     const toX = hz => (hz - from) / perPixel;
     const items = [];
-    const tick = near ? 25e3 : view.width < 600 ? 400e3 : 200e3;
+    const tick = near ? PAGE.nearTick : view.width < 600 ? 400e3 : 200e3;
     for (let hz = Math.ceil(from / tick) * tick; toX(hz) < view.width; hz += tick) {
         const x = toX(hz);
         if (x < 22 || x > view.width - 22) continue;
-        items.push(h('span', { className: 'tick', style: `left:${x}px` }, (hz / 1e6).toFixed(near ? 3 : 1)));
+        items.push(h('span', { className: 'tick', style: `left:${x}px` }, (hz / 1e6).toFixed(near && PAGE.nearTick < 1e5 ? 3 : 1)));
     }
     // The tuned channel first, so that its name is never the one left out
-    const known = [channel, ...[...own, ...airport].map(([ch]) => ch).filter(ch => ch !== channel)];
+    const known = [channel, ...PAGE.known().filter(ch => ch !== channel)];
     const used = [];
     for (const ch of new Set(known)) {
-        const x = toX(channelHz(ch));
+        const x = toX(PAGE.channelHz(ch));
         if (x < 0 || x > view.width) continue;
         const name = nameOf(ch) || ch;
         const half = name.length * 3.3 + 8;
@@ -85,7 +67,7 @@ function paintScale() {
             && !used.some(([at, width]) => Math.abs(at - x) < width + half);
         if (fits) used.push([x, half]);
         const flag = h('button', {
-            className: fits ? '' : 'bare', title: `${ch} ${nameOf(ch)}`, ariaLabel: `${ch} ${nameOf(ch)}`,
+            className: fits ? '' : 'bare', title: PAGE.tuneText(ch), ariaLabel: PAGE.tuneText(ch),
             style: `left:${x}px`, onclick: () => select(ch),
         }, fits ? name : '');
         flag.setAttribute('aria-pressed', ch === channel);
@@ -93,7 +75,7 @@ function paintScale() {
     }
     $('scale').replaceChildren(...items);
     $('marker').hidden = !rows.length;
-    $('marker').style.left = `${Math.round(toX(channelHz(channel)))}px`;
+    $('marker').style.left = `${Math.round(toX(PAGE.channelHz(channel)))}px`;
 }
 
 let shown = '';
@@ -128,33 +110,24 @@ function addSpectrum({ center_hz, bin_hz, levels }) {
     paint(true);
 }
 
-/** Channel under the mouse: of a transmission close by, else of the airport, else the nearest. */
-function channelUnder(event) {
+function channelAtMouse(event) {
     const { from, perPixel } = range();
-    const hz = from + (event.offsetX * view.width / view.clientWidth) * perPixel;
-    const reach = Math.min(CLICK_PIXELS * perPixel, 1.5 * STEP_HZ);
-    const peak = rows.slice(0, PEAK_ROWS).map(row => strongest(row, hz - reach, hz + reach))
-        .reduce((best, each) => each.level > best.level ? each : best, { level: 0 });
-    if (peak.level >= PEAK_LEVEL) return channelAt(peak.hz);
-    const known = [...airport, ...own].map(([ch]) => ch)
-        .filter(ch => Math.abs(channelHz(ch) - hz) <= reach)
-        .sort((a, b) => Math.abs(channelHz(a) - hz) - Math.abs(channelHz(b) - hz))[0];
-    return known || channelAt(hz);
+    return PAGE.channelUnder(from + (event.offsetX * view.width / view.clientWidth) * perPixel, perPixel);
 }
 
 view.onmousemove = event => {
-    const ch = channelUnder(event);
+    const ch = channelAtMouse(event);
     const pointer = $('pointer');
     pointer.hidden = !ch;
     if (!ch) return;
-    pointer.textContent = `${ch} ${nameOf(ch)}`;
+    pointer.textContent = PAGE.tuneText(ch);
     const left = event.offsetX + 14;
     pointer.style.left = `${left + pointer.offsetWidth > view.clientWidth ? event.offsetX - 14 - pointer.offsetWidth : left}px`;
     pointer.style.top = `${event.offsetY + 14}px`;
 };
 view.onmouseleave = () => { $('pointer').hidden = true; };
 view.onclick = event => {
-    const ch = channelUnder(event);
+    const ch = channelAtMouse(event);
     if (ch) select(ch);
 };
 for (const button of [$('wide'), $('near')]) {

@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>FM Radio</title>
+    <link rel="stylesheet" href="adsb-dashboard.css">
+    <link rel="stylesheet" href="listen.css">
+    <script src="listen.js" defer></script>
+    <script src="fm.js" defer></script>
+    <script src="waterfall.js" defer></script>
+</head>
+<body class="fm">
+    <main id="map-area">
+        <section id="receiver" aria-label="Receiver">
+            <button id="listen" class="primary" aria-pressed="false">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path id="listen-icon"/></svg><span id="listen-text">Listen</span>
+            </button>
+            <div id="tuner">
+                <button id="down" aria-label="0.1 MHz lower" title="0.1 MHz lower">−</button>
+                <input id="channel" inputmode="decimal" autocomplete="off" aria-label="Station in MHz">
+                <button id="up" aria-label="0.1 MHz higher" title="0.1 MHz higher">+</button>
+            </div>
+            <div id="tuned">
+                <strong id="name"></strong>
+                <span id="tuned-note"></span>
+            </div>
+            <button id="star" class="icon-button" aria-pressed="false" aria-label="Save this station" title="Save this station">
+                <svg viewBox="0 0 24 24"><path d="M12 3.2l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1-5.4-3-5.4 3 1.1-6.1-4.5-4.2 6.1-.8z"/></svg>
+            </button>
+            <div id="signal">
+                <div class="labels"><span>Signal <b id="snr">–</b></span></div>
+                <div id="meter"><div id="track"><div id="bar"></div></div></div>
+            </div>
+            <div id="sound">
+                <div class="labels"><label for="volume">Volume <b id="volume-value"></b></label></div>
+                <input type="range" id="volume" min="0" max="100">
+            </div>
+        </section>
+        <div id="radio-text" aria-live="polite"></div>
+        <div id="scale"></div>
+        <div id="spectrum">
+            <canvas id="waterfall" role="img" aria-label="Signal strength per frequency, the newest at the top"></canvas>
+            <div id="marker"></div>
+            <p id="waterfall-empty" class="empty">Press Listen to see and hear what is received.</p>
+            <div id="pointer" hidden></div>
+            <div id="legend">
+                <span>Above the noise</span>
+                <div><div id="legend-bar"></div><div id="legend-ticks"><span>0 dB</span><span>10</span><span>20</span><span>30</span></div></div>
+                <div id="zoom" role="group" aria-label="Width of the waterfall">
+                    <button id="wide" aria-pressed="true">1.7 MHz</button>
+                    <button id="near" aria-pressed="false">400 kHz</button>
+                </div>
+            </div>
+        </div>
+        <form id="place" class="floating" hidden>
+            <strong id="save-title"></strong>
+            <div class="fields"><label>Name <input id="save-name" maxlength="40" required></label></div>
+            <div class="actions">
+                <button type="button" id="save-cancel">Cancel</button>
+                <button class="primary">Save</button>
+            </div>
+        </form>
+    </main>
+
+    <aside id="panel">
+        <header>
+            <div id="status" role="status"><span id="status-dot"></span><span id="status-text">Connecting…</span></div>
+        </header>
+        <nav id="tabs" role="tablist">
+            <button role="tab" data-view="stations" aria-selected="true">Stations</button>
+            <button role="tab" data-view="details" aria-selected="false">Details</button>
+            <button role="tab" data-view="heard" aria-selected="false">Radio text</button>
+        </nav>
+        <section class="view" id="view-stations">
+            <div class="toolbar"><button id="scan">Scan for stations</button></div>
+            <div id="scan-progress"><div></div></div>
+            <div class="scroll"><div id="channels"></div></div>
+        </section>
+        <section class="view" id="view-details" hidden>
+            <div class="scroll"><dl id="facts"></dl></div>
+        </section>
+        <section class="view" id="view-heard" hidden>
+            <div class="scroll">
+                <div id="log"></div>
+                <p id="log-empty" class="empty">What stations send as text, such as songs, appears here while you listen.</p>
+            </div>
+        </section>
+    </aside>
+</body>
+</html>

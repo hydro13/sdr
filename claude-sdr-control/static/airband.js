@@ -1,29 +1,30 @@
-// Airband page: tune, play the PCM sound from the server and show the signal.
+// Airband page: channels, airports and the signal. Sound and tuning are in listen.js.
 'use strict';
 
-const AUDIO_RATE = 48000;
+const CLICK_PIXELS = 7;
+const PEAK_LEVEL = 65;                              // 8 dB above the noise, see airband_decoder.py
+const PEAK_ROWS = 50;                               // 5 seconds
+const STEP_HZ = 25000 / 3;
+
+const PAGE = {
+    api: '/api/airband', ws: '/ws/airband', volumeKey: 'airband-volume',
+    onStatus, channelHz, channelUnder,
+    nearHz: 200e3, nearTick: 25e3, tuneText: ch => `${ch} ${nameOf(ch)}`,
+    known: () => [...own, ...airport].map(([ch]) => ch),
+    stopped() {
+        endTransmission();
+        showSignal(null, false);
+    },
+};
+
 const MAX_METER_DB = 40;
 const LOG_LENGTH = 100;
-const SILENCE_LIMIT = 8000;  // ms without samples before the HackRF counts as gone
-const PLAY_ICON = 'M7 4v16l13-8z', STOP_ICON = 'M6 6h12v12H6z';
 
-const $ = id => document.getElementById(id);
 let own = JSON.parse(localStorage.getItem('airband-channels') || '[]');     // [channel, name]
 let airport = [];           // [channel, name, note] of the chosen airport
 let airportInfo = null;
 let channel = localStorage.getItem('airband-channel') || '118.000';
-let listening = false;
-let attempt = 0;            // a newer tune or stop makes an older one give up
-let audio = null, gain = null, playAt = 0;
 let heardSince = null;
-let silence = null;         // timer that runs out when no samples arrive
-
-/** h('button', { className: 'row', onclick }, 'text', child) */
-function h(tag, properties = {}, ...children) {
-    const element = Object.assign(document.createElement(tag), properties);
-    element.append(...children.filter(child => child !== null));
-    return element;
-}
 
 // Channel names end in 00 05 10 15 25 30 35 40 50 55 60 65 75 80 85 90
 const isChannel = khz => khz >= 118000 && khz < 137000 && khz % 5 === 0 && khz % 25 !== 20;
@@ -32,12 +33,19 @@ const toKhz = text => Math.round(parseFloat(text.replace(',', '.')) * 1000);
 const find = ch => [...own, ...airport].find(([each]) => each === ch);
 const nameOf = ch => find(ch)?.[1] || '';
 
-function showState(text, kind = '') {
-    $('status-text').textContent = text;
-    $('status-dot').className = kind;
+// 118.000 and 118.005 are the same frequency, see channel_to_hz in airband_decoder.py
+function channelHz(ch) {
+    const khz = toKhz(ch);
+    return (khz - khz % 25) * 1000 + { 0: 0, 5: 0, 10: STEP_HZ, 15: 2 * STEP_HZ }[khz % 25];
 }
 
-const showIdle = () => showState('Not listening');
+function channelAt(hz) {
+    const step = Math.round(hz / STEP_HZ);
+    const base = Math.floor(step / 3) * 25;
+    const names = [[0, 5], [10], [15]][step % 3].map(extra => base + extra);
+    const khz = names.find(name => nameOf(format(name))) ?? names[0];
+    return isChannel(khz) ? format(khz) : null;
+}
 
 function showChannel() {
     const [, name, note] = find(channel) || [];
@@ -85,13 +93,6 @@ function saveOwn(channels) {
     own = channels;
     localStorage.setItem('airband-channels', JSON.stringify(own));
     buildChannels();
-}
-
-async function getJson(path) {
-    const reply = await fetch(path);
-    const data = await reply.json().catch(() => ({}));
-    if (!reply.ok) throw new Error(data.detail || data.message || `Error ${reply.status}`);
-    return data;
 }
 
 /** Results or a message in place of the channels; nothing shows the channels again. */
@@ -152,85 +153,6 @@ function step(direction) {
     if (isChannel(khz)) select(format(khz));
 }
 
-const post = path => fetch(path, { method: 'POST' });
-const pause = ms => new Promise(done => setTimeout(done, ms));
-
-async function tune() {
-    const mine = ++attempt;
-    showState('Tuning…');
-    try {
-        for (let tries = 0; mine === attempt; tries++) {
-            const reply = await post(`/api/airband/tune/${channel}`);
-            if (mine !== attempt) return;
-            if (reply.ok) return expectSamples();
-            const { message } = await reply.json().catch(() => ({}));
-            if (reply.status !== 503 || tries === 12) throw new Error(message || `Error ${reply.status}`);
-            showState('Starting the receiver…');
-            if (tries === 0) await post('/api/v1/gateway/start');
-            await pause(1500);
-        }
-    } catch (error) {
-        if (mine === attempt) stop(error.message);
-    }
-}
-
-function expectSamples() {
-    clearTimeout(silence);
-    silence = setTimeout(() => {
-        stop('No signal from the HackRF');
-        $('waterfall-empty').textContent = 'The HackRF sends nothing. Check the cable, and put a PortaPack in HackRF mode. Then press Listen again.';
-        $('waterfall-empty').hidden = false;
-        post('/api/v1/gateway/stop');               // it still holds on to the old connection
-    }, SILENCE_LIMIT);
-}
-
-function start() {
-    listening = true;
-    audio = new AudioContext({ sampleRate: AUDIO_RATE });
-    gain = audio.createGain();
-    gain.connect(audio.destination);
-    playAt = 0;
-    setVolume();
-    showListening();
-    tune();
-}
-
-function stop(problem = '') {
-    attempt++;
-    clearTimeout(silence);
-    listening = false;
-    endTransmission();
-    audio?.close();
-    audio = null;
-    showListening();
-    showSignal(null, false);
-    if (problem) showState(problem, 'bad');
-    else showIdle();
-    post('/api/airband/stop').catch(() => {});
-}
-
-function showListening() {
-    $('listen-text').textContent = listening ? 'Stop' : 'Listen';
-    $('listen-icon').setAttribute('d', listening ? STOP_ICON : PLAY_ICON);
-    $('listen').setAttribute('aria-pressed', listening);
-}
-
-function play(data) {
-    if (!audio) return;
-    const pcm = new Int16Array(data);
-    const buffer = audio.createBuffer(1, pcm.length, AUDIO_RATE);
-    const samples = buffer.getChannelData(0);
-    for (let i = 0; i < pcm.length; i++) samples[i] = pcm[i] / 32768;
-    const now = audio.currentTime;
-    if (playAt > now + 1) return;                   // too far behind: skip
-    if (playAt < now) playAt = now + 0.15;
-    const source = audio.createBufferSource();
-    source.buffer = buffer;
-    source.connect(gain);
-    source.start(playAt);
-    playAt += buffer.duration;
-}
-
 function showSignal(snr, open) {
     $('bar').style.width = `${Math.max(0, Math.min(1, (snr ?? 0) / MAX_METER_DB)) * 100}%`;
     $('bar').classList.toggle('live', open);
@@ -271,28 +193,22 @@ function onStatus(status) {
     else showState('Waiting for a transmission');
 }
 
-function connect() {
-    const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/airband`);
-    ws.binaryType = 'arraybuffer';
-    ws.onopen = () => { if (!listening) showIdle(); };
-    ws.onmessage = ({ data }) => data instanceof ArrayBuffer ? play(data) : onStatus(JSON.parse(data));
-    ws.onclose = () => {
-        showState('Connection lost, trying again…', 'bad');
-        setTimeout(connect, 2000);
-    };
+/** Channel under the mouse: of a transmission close by, else of the airport, else the nearest. */
+function channelUnder(hz, perPixel) {
+    const reach = Math.min(CLICK_PIXELS * perPixel, 1.5 * STEP_HZ);
+    const peak = rows.slice(0, PEAK_ROWS).map(row => strongest(row, hz - reach, hz + reach))
+        .reduce((best, each) => each.level > best.level ? each : best, { level: 0 });
+    if (peak.level >= PEAK_LEVEL) return channelAt(peak.hz);
+    const known = [...airport, ...own].map(([ch]) => ch)
+        .filter(ch => Math.abs(channelHz(ch) - hz) <= reach)
+        .sort((a, b) => Math.abs(channelHz(a) - hz) - Math.abs(channelHz(b) - hz))[0];
+    return known || channelAt(hz);
 }
 
 function showSquelch(db) {
     if (document.activeElement !== $('squelch')) $('squelch').value = db;
     const value = Number($('squelch').value);
     $('squelch-value').textContent = value ? `${value} dB` : 'Off';
-}
-
-function setVolume() {
-    const value = $('volume').value;
-    localStorage.setItem('airband-volume', value);
-    $('volume-value').textContent = `${value}%`;
-    if (gain) gain.gain.value = value / 100;
 }
 
 function toggleStar() {
@@ -304,7 +220,6 @@ function toggleStar() {
     $('save-name').select();
 }
 
-$('listen').onclick = () => listening ? stop() : start();
 $('down').onclick = () => step(-1);
 $('up').onclick = () => step(1);
 $('channel').onfocus = () => $('channel').select();
@@ -320,7 +235,6 @@ $('squelch').onchange = () => {
     post(`/api/airband/squelch/${$('squelch').value}`);
     $('squelch').blur();
 };
-$('volume').oninput = setVolume;
 $('airport').oninput = searchAirports;
 $('star').onclick = toggleStar;
 $('save-cancel').onclick = () => { $('place').hidden = true; };
@@ -331,19 +245,8 @@ $('place').onsubmit = event => {
     $('place').hidden = true;
     saveOwn([...own.filter(([each]) => each !== ch), [ch, $('save-name').value.trim() || ch]]);
 };
-for (const tab of document.querySelectorAll('#tabs button')) {
-    tab.onclick = () => {
-        for (const each of document.querySelectorAll('#tabs button')) {
-            each.setAttribute('aria-selected', each === tab);
-            $(`view-${each.dataset.view}`).hidden = each !== tab;
-        }
-    };
-}
 
-$('volume').value = localStorage.getItem('airband-volume') || 80;
-setVolume();
 showSquelch(10);
-showListening();
 buildChannels();
 if (localStorage.getItem('airband-airport')) loadAirport(localStorage.getItem('airband-airport'));
-connect();
+startPage();
