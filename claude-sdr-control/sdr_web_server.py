@@ -312,8 +312,8 @@ async def rate_limit_middleware(request: Request, call_next):
     client_ip = request.client.host
     now = datetime.now()
 
-    # Skip rate limiting for health check
-    if request.url.path == '/health':
+    # Skip rate limiting for health check, and for the pictures of a time-lapse: one request each, hundreds per video
+    if request.url.path == '/health' or (request.method == 'PUT' and request.url.path.startswith('/api/adsb/videos/')):
         return await call_next(request)
 
     # Get or create rate limit entry
