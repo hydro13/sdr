@@ -94,6 +94,15 @@
                     zoom, and use the arrow keys to walk. Heights are to scale there. Hills and buildings are not drawn.</p>
             </details>
             <details>
+                <summary>Clips and videos</summary>
+                <p><b>Clip</b> moves the camera for you: in a circle, a spiral, there and back or towards the runway, while all flights of the period appear.
+                    Circles end where they began, so with all flights there the video can repeat without a jump.</p>
+                <p>To turn around something else, like a holding pattern, double-click it and press <b>Start from my view</b>.</p>
+                <p><b>Record</b>, or the key <b>R</b>, records how you move the camera yourself while the flights play. Press it again to stop,
+                    at most after five minutes. The last recording is kept in this browser.</p>
+                <p>A video has the colors and choices that are set at that moment. Keep the page in view while it is made.</p>
+            </details>
+            <details>
                 <summary>About these lines</summary>
                 <p>These are routes as flown, worked out from received positions. They are not official procedures.</p>
                 <p>A runway is only named when the aircraft was seen in line with it. Gaps in a line were not received by anyone.</p>
@@ -209,7 +218,88 @@
         <output id="time"></output>
         <input id="position" type="range" min="0" max="1000" step="any" value="1000" aria-label="Moment">
         <button id="speed" title="Playback speed">1×</button>
+        <button id="record" aria-pressed="false" title="Record how you move while the flights play (key R)">● Record</button>
+        <button id="clip-open" aria-pressed="false" title="A moving camera, to watch or to save as a video">Clip</button>
     </div>
+    <aside id="clip" aria-label="Clip with a moving camera" hidden>
+        <div class="line">
+            <label>Camera
+                <select data-clip="path">
+                    <option value="circle">Circle, same height</option>
+                    <option value="wave">Circle, rising and sinking</option>
+                    <option value="spiral">Spiral</option>
+                    <option value="swing">There and back</option>
+                    <option value="runway">Landing on the runway</option>
+                    <option value="recorded" id="clip-recorded">My recording</option>
+                </select>
+            </label>
+            <label data-part>Turn
+                <select data-path="turn">
+                    <option value="90">90°</option><option value="180">180°</option><option value="360">360°</option>
+                    <option value="720">720°</option><option value="1080">1080°</option>
+                </select>
+            </label>
+            <label data-part>
+                <select data-path="way" aria-label="Direction"><option value="1">clockwise</option><option value="-1">counterclockwise</option></select>
+            </label>
+            <label data-part>Length
+                <select data-path="seconds">
+                    <option value="10">10 s</option><option value="15">15 s</option><option value="20">20 s</option><option value="30">30 s</option>
+                    <option value="45">45 s</option><option value="60">1 min</option><option value="90">1½ min</option><option value="120">2 min</option>
+                    <option value="180">3 min</option>
+                </select>
+            </label>
+            <label data-clip-recorded>Movement
+                <select data-clip="steady">
+                    <option value="0">as recorded</option><option value="0.3">smooth</option><option value="1">very smooth</option>
+                </select>
+            </label>
+        </div>
+        <div class="line" data-clip-path>
+            <span>Height</span>
+            <label data-part><input type="range" data-path="above" min="1" max="89" step="1" aria-label="Height at the start"> <output id="clip-above"></output></label>
+            <label data-part>to <input type="range" data-path="above2" min="1" max="89" step="1" aria-label="Other height"> <output id="clip-above2"></output></label>
+        </div>
+        <div class="line" data-clip-path>
+            <span>Distance</span>
+            <label data-part><input type="range" data-path="far" min="0.6" max="2.6" step="0.01" aria-label="Distance at the start"> <output id="clip-far"></output></label>
+            <label data-part>to <input type="range" data-path="far2" min="0.6" max="2.6" step="0.01" aria-label="Other distance"> <output id="clip-far2"></output></label>
+        </div>
+        <div class="line" data-clip-path>
+            <span id="clip-middle"></span>
+            <button id="clip-airport">Around the airport</button>
+            <button id="clip-from" title="Turn the map to how the clip must start, and press this">Start from my view</button>
+            <button id="clip-to" title="Height and distance of the view now">End at my view</button>
+        </div>
+        <div class="line">
+            <label data-clip-path>Flights
+                <select data-clip="flights"><option value="play">appear during the clip</option><option value="all">all there</option></select>
+            </label>
+            <label data-clip-day>Shape
+                <select data-clip="shape">
+                    <option>16:9</option><option>3:2</option><option>1:1</option><option>9:16</option><option>21:9</option>
+                </select>
+            </label>
+            <label>Size
+                <select data-clip="lines">
+                    <option value="1080">Full HD</option><option value="1440">1440p</option><option value="2160">4K</option>
+                </select>
+            </label>
+            <select data-clip="fps" aria-label="Pictures per second"><option value="30">30 per second</option><option value="60">60 per second</option></select>
+        </div>
+        <div class="line" data-clip-day>
+            <label><input type="checkbox" data-clip="title"> Airport, date and time</label>
+            <label><input type="checkbox" data-clip="labels"> Names and heights</label>
+        </div>
+        <div class="line always">
+            <button id="clip-show">▶ Watch</button>
+            <output id="clip-length"></output>
+            <button id="clip-video">Make video</button>
+            <button id="clip-cancel" hidden>Cancel</button>
+            <button id="clip-delete" title="Forget this recording" data-clip-recorded>Delete recording</button>
+        </div>
+        <p id="clip-progress" role="status"></p>
+    </aside>
     <div id="note"></div>
     <div id="tip" role="tooltip" hidden></div>
     <div id="credit">&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors

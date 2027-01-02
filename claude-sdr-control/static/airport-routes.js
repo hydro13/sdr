@@ -8,6 +8,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/orbit';
 import { Night } from './airport-night.js';
+import { Clip } from './airport-clip.js';
 
 const $ = id => document.getElementById(id);
 const number = value => Math.round(value).toLocaleString('en');
@@ -194,6 +195,7 @@ const lines = new THREE.Mesh(shadowLines.geometry, lineMaterial(false));
 // --- Data ------------------------------------------------------------------
 
 let airport = null;                 // [lat, lon]
+let airportName = '';
 let airportHeight = 0;              // ft above sea level
 let newestDay = null;               // of the worldwide archive, as 2026-12-30
 let flights = [];                   // without points, in the order of their number
@@ -243,6 +245,9 @@ function pressureCorrection(pressure) {
 }
 
 async function load(keepTime = false) {
+    clearTimeout(load.again);
+    // Not under way: everything would jump
+    if (keepTime && (playing || night.busy || clip.active)) return load.again = setTimeout(() => load(true), 4000);
     const mine = ++request;
     const [since, until] = chosenPeriod();
     if (!(until > since)) return setText($('summary'), 'The last day is before the first.');
@@ -261,9 +266,9 @@ async function load(keepTime = false) {
         return;
     }
     if (mine !== request) return;
+    if (keepTime && (playing || night.busy || clip.active)) return load.again = setTimeout(() => load(true), 4000);
     const wasAtEnd = moment >= end;
-    clearTimeout(load.again);
-    if (data.pending) load.again = setTimeout(() => { if (!playing) load(true); }, 4000);
+    if (data.pending) load.again = setTimeout(() => load(true), 4000);
     if (!airport) nameRunways(data.airport.runways);
     build(data, since, until);
     if (!keepTime || wasAtEnd) moment = end;
@@ -398,13 +403,13 @@ function addTile(key, z, [west, north, east, south]) {
     }, undefined, () => { mesh.userData.failed = true; });
 }
 
-/** Show, and when needed request, only the tiles that are in view. */
+/** Show, and when needed request, only the tiles that are in view; true when these are all there. */
 function updateTiles() {
-    if (!airport) return;
+    if (!airport) return true;
     const wanted = new Set();
     const frustum = new THREE.Frustum().setFromProjectionMatrix(
         new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
-    const pixels = renderer.domElement.clientHeight / 2 / Math.tan(camera.fov * Math.PI / 360);
+    const pixels = (picture?.detail ?? innerHeight) / 2 / Math.tan(camera.fov * Math.PI / 360);
     const visit = (z, x, y) => {
         const box = tileBox(z, x, y);
         const [west, north, east, south] = box;
@@ -436,6 +441,7 @@ function updateTiles() {
             tiles.delete(key);
         });
     }
+    return [...wanted].every(key => tiles.get(key).userData.loaded || tiles.get(key).userData.failed);
 }
 
 // --- Runways and height scale ----------------------------------------------
@@ -475,6 +481,7 @@ function showRunways(runways) {
 }
 
 function showAirport(info) {
+    airportName = info.name;
     document.title = `${info.name} routes`;
     setText(document.querySelector('h1'), `${info.name} routes`);
     document.querySelectorAll('[data-brussels]').forEach(element => { element.hidden = !AT_BRUSSELS; });
@@ -571,13 +578,13 @@ function updateScale() {
     scale.material.opacity = 0.35 * level;
     const distance = camera.position.distanceTo(controls.target);
     const halfHeight = distance * Math.tan(camera.fov * Math.PI / 360);
-    const pixel = 2 * halfHeight / renderer.domElement.clientHeight;
+    const pixel = 2 * halfHeight / (picture?.height ?? innerHeight);
     const perFoot = FOOT * stretch();
     const step = [500, 1000, 2000, 5000, 10000, 20000].find(feet => feet * perFoot / pixel > 42) || 50000;
     const right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
     const half = halfHeight * camera.aspect;
     // Start to the right of the settings
-    const panel = innerWidth > 760 && !$('settings').hidden ? 315 * pixel : 10 * pixel;
+    const panel = !picture && innerWidth > 760 && !$('settings').hidden ? 315 * pixel : 10 * pixel;
     const positions = scale.geometry.attributes.position;
     scalePlaces.forEach((place, i) => {
         const feet = i * step;
@@ -591,27 +598,37 @@ function updateScale() {
     positions.needsUpdate = true;
 }
 
-function updateLabels() {
-    const [width, height] = [innerWidth, innerHeight];
-    const taken = [];
+/** Labels that are in the picture, with their place in pixels of the page. */
+function placeLabels() {
+    const { width, height } = picture ?? { width: innerWidth, height: innerHeight };
+    const taken = [], placed = [];
     // The chosen runway first: names that would be on top of another one are left out
     const first = ({ element }) => Number(element.textContent === $('axis').value);
     [...labels].sort((a, b) => first(b) - first(a)).forEach(({ element, place, align }) => {
         const at = place();
         const spot = at && at.clone().project(camera);
-        element.hidden = !spot || spot.z > 1 || Math.abs(spot.x) > 1.05 || Math.abs(spot.y) > 1.05
+        const left = !spot || spot.z > 1 || Math.abs(spot.x) > 1.05 || Math.abs(spot.y) > 1.05
             || taken.some(each => Math.abs(each.x - spot.x) * width < 76 && Math.abs(each.y - spot.y) * height < 36);
-        if (!element.hidden) {
-            taken.push(spot);
-            element.style.transform = `translate(${(spot.x + 1) / 2 * width}px, ${(1 - spot.y) / 2 * height}px) translate(${align})`;
-        }
+        if (left) return;
+        taken.push(spot);
+        placed.push({ element, align, x: (spot.x + 1) / 2 * width, y: (1 - spot.y) / 2 * height });
     });
+    return placed;
+}
+
+function updateLabels() {
+    const placed = new Set(placeLabels().map(({ element, align, x, y }) => {
+        element.style.transform = `translate(${x}px, ${y}px) translate(${align})`;
+        return element;
+    }));
+    labels.forEach(({ element }) => { element.hidden = !placed.has(element); });
 }
 
 // --- Points of view --------------------------------------------------------
 
 let journey = null;
 
+let takes = 0;                      // how often the camera jumped to another place
 let standing = null;                // { at, up, bearing, pitch, name } when looking around from one place
 const stretch = () => standing || night.active ? 1 : settings.stretch;
 const halfAngle = fov => Math.tan(fov * Math.PI / 360);
@@ -622,6 +639,7 @@ const reach = () => camera.position.distanceTo(controls.target) * halfAngle(came
 function stand(name, place, up, towards) {
     const bearing = Math.atan2(towards.x - place.x, place.z - towards.z) * 180 / Math.PI;
     standing = { at: place.clone().setY(0), up, bearing, pitch: 10, name };
+    takes++;
     journey = null;
     controls.enabled = false;
     camera.fov = STANDING_FOV;
@@ -631,6 +649,7 @@ function stand(name, place, up, towards) {
 function stopStanding() {
     if (!standing) return false;
     standing = null;
+    takes++;
     controls.enabled = true;
     camera.fov = FAR_FOV;
     applySettings();
@@ -729,6 +748,7 @@ let playing = false;
 let speed = 1;
 let previous = 0;
 const PLAY_SECONDS = 60;            // for the whole period, at speed 1
+let picture = null;                 // { width, height, detail } in pixels of the page while a video is made, or else the window
 
 function draw() { dirty = true; }
 
@@ -736,10 +756,15 @@ function frame(time) {
     requestAnimationFrame(frame);
     const elapsed = Math.min(time - previous, 100) / 1000;
     previous = time;
-    walk(elapsed);
-    if (!standing) {
-        travel(time);
-        controls.update();
+    if (clip.state === 'rendering') return;
+    if (clip.state === 'showing') {
+        clip.follow(time);
+    } else {
+        walk(elapsed);
+        if (!standing) {
+            travel(time);
+            controls.update();
+        }
     }
     if (playing) {
         moment += elapsed * speed * (end - start) / PLAY_SECONDS;
@@ -749,9 +774,21 @@ function frame(time) {
         }
         dirty = true;
     }
+    clip.note(time);
     if (!dirty || !segments || night.busy) return;
     dirty = false;
     showTime();
+    aim();
+    if (night.active) {
+        showLens();
+        return night.show();
+    }
+    updateTilesSoon();
+    paint();
+    updateLabels();
+}
+
+function aim() {
     const distance = camera.position.distanceTo(controls.target);
     if (standing) {
         camera.position.copy(standing.at).setY(standing.up);
@@ -761,15 +798,18 @@ function frame(time) {
     camera.far = standing ? 500 : distance + 1000;
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
-    if (night.active) {
-        showLens();
-        return night.show();
-    }
+    // Seen level, the map is a line; anything else would only be in the way
+    ground.visible = !seenLevel();
+}
+
+const seenLevel = () => !standing && controls.getPolarAngle() > 89 * Math.PI / 180;
+
+/** Map, flights and lines, as seen by the camera. */
+function paint() {
+    uniforms.stretch.value = stretch();
     uniforms.now.value = moment >= end ? 1e9 : moment - segments.since;
     uniforms.trail.value = moment >= end ? 0 : Math.max(60, (end - start) / PLAY_SECONDS * speed * 0.35);
-    // Seen level, the map is a line; anything else would only be in the way
-    const level = !standing && controls.getPolarAngle() > 89 * Math.PI / 180;
-    ground.visible = !level;
+    const level = seenLevel();
     shadowLines.visible = settings.shadow && !level && !standing;
     fixes.visible = settings.fixes;
     fixes.scale.y = stretch();
@@ -777,8 +817,6 @@ function frame(time) {
     pivot.position.set(controls.target.x, 0, controls.target.z);
     pivot.scale.setScalar(reach() * 0.008);
     updateScale();
-    updateTilesSoon();
-    updateLabels();
 
     renderer.setRenderTarget(glow);
     renderer.setClearColor(0, 0);
@@ -802,7 +840,7 @@ function updateTilesSoon() {
 }
 
 function resize() {
-    if (night.busy) return;
+    if (night.busy || clip.state === 'rendering') return;
     renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     renderer.setSize(innerWidth, innerHeight, false);
     camera.aspect = innerWidth / innerHeight;
@@ -830,7 +868,6 @@ function applySettings() {
     setText($('stretch-text'), String(settings.stretch));
     showNote();
 
-    uniforms.stretch.value = stretch();
     uniforms.ceiling.value = settings.ceiling >= 25000 ? 1e6 : settings.ceiling * FOOT;
     uniforms.kinds.value = [settings.arrivals, settings.departures, settings.holds].map(Number);
     uniforms.runways.value = Array.from({ length: MAX_RUNWAYS }, (_, i) => Number(!isHidden(RUNWAYS[i])));
@@ -918,6 +955,7 @@ const night = new Night({
     renderer, code: CODE, draw, resize, stamp,
     segments: () => segments,
     moment: () => moment,
+    held: () => clip.active,
     filter: () => JSON.stringify([settings.arrivals, settings.departures, settings.holds, settings.hidden, settings.ceiling]),
     icao: flight => flights[flight].icao,
     shown: (runway, type, hold) => Boolean((type < 2 && uniforms.kinds.value[type] && uniforms.runways.value[runway])
@@ -936,6 +974,7 @@ function toggleNight() {
     night.toggle(on);
     if (on && !standing) standBeside();
     applySettings();
+    clip.apply();
 }
 
 /** Beside the busiest runway and far enough to see the climb; the place of the first night photo. */
@@ -947,6 +986,185 @@ function standBeside() {
     stand('beside the airport', place, 0.05, new THREE.Vector3());
     standing.pitch = 15;
 }
+
+// --- Recorded clip ---------------------------------------------------------
+
+let turned = 0;                     // angle around the airport that does not jump after a full circle
+
+/** Moment and camera as numbers. */
+function pose() {
+    const offset = new THREE.Spherical().setFromVector3(camera.position.clone().sub(controls.target));
+    turned += Math.atan2(Math.sin(offset.theta - turned), Math.cos(offset.theta - turned));
+    const place = standing ? [standing.at.x, standing.at.z, standing.up, standing.bearing, standing.pitch, 0]
+        : [...controls.target.toArray(), offset.radius, offset.phi, turned];
+    return [(moment - start) / (end - start || 1), speed, takes, Number(Boolean(standing)), camera.fov, ...place];
+}
+
+/** The opposite of pose; scale is the part of the height of the window that is in the picture. */
+function placeCamera([part, pace, take, onGround, fov, a, b, c, d, e, f], scale = 1) {
+    moment = part >= 1 ? end : start + part * (end - start);
+    speed = pace;
+    camera.fov = 2 * Math.atan(halfAngle(fov) * scale) * 180 / Math.PI;
+    if (onGround) {
+        if (!standing) standing = { at: new THREE.Vector3(), name: 'on the map' };
+        standing.at.set(a, 0, b);
+        Object.assign(standing, { up: c, bearing: d, pitch: e });
+    } else {
+        standing = null;
+        controls.target.set(a, b, c);
+        camera.position.setFromSphericalCoords(d, Math.max(e, 0.001), f).add(controls.target);
+        controls.update();
+    }
+    dirty = true;
+}
+
+/** Put the camera somewhere, and let the user go on from there. */
+function look(wanted) {
+    const now = [moment, speed];
+    if (standing) takes++;
+    journey = null;
+    placeCamera(wanted);
+    [moment, speed] = now;
+    controls.enabled = true;
+    showNote();
+}
+
+/** The view now as a place on a circle; not when standing somewhere. */
+function orbit() {
+    if (standing) return null;
+    const { radius, phi, theta } = new THREE.Spherical().setFromVector3(camera.position.clone().sub(controls.target));
+    return { middle: controls.target.toArray(), far: radius, above: 90 - phi * 180 / Math.PI, bearing: 180 - theta * 180 / Math.PI, fov: camera.fov };
+}
+
+/** Where landings on the chosen runway come from. */
+function approach() {
+    const { from, to } = runwayEnds[$('axis').value];
+    return { start: from.toArray(), bearing: Math.atan2(from.x - to.x, to.z - from.z) * 180 / Math.PI };
+}
+
+/** Take the camera from the user, or give it back as it was. */
+function holdCamera(on, before) {
+    controls.enableDamping = !on;
+    playing = false;
+    journey = null;
+    dragging = false;
+    if (on) {
+        controls.enabled = false;
+        controls.update();              // the end of the last movement
+        return { pose: pose(), standing };
+    }
+    placeCamera(before.pose);
+    standing = before.standing;
+    controls.enabled = !standing;
+    showNote();
+}
+
+const LABEL_COLORS = { height: '#a3a8af', compass: '#a3a8af', fix: '#ffd866' };
+let paper = null;
+
+/** One picture of a video, with what the page shows around the view as far as it is wanted. */
+async function takePicture({ width, height, unit, lines, seed, title, labels: named }) {
+    if (night.active) {
+        const view = { position: camera.position.clone(), quaternion: camera.quaternion.clone(), fov: camera.fov, up: standing?.up };
+        if (standing) {
+            aim();
+            view.quaternion.copy(camera.quaternion);
+            view.position.copy(camera.position);
+        }
+        const times = night.shutterTimes();
+        night.cancelled = false;
+        await night.ready(view, ...times);
+        return night.take(view, ...times, lines, seed);
+    }
+    if (Math.max(width, height) > renderer.capabilities.maxTextureSize) throw new Error('This computer cannot make a picture that large.');
+    // Lines and names are as thick and large as on the page; the map may be sharper
+    picture = { width: width / unit, height: height / unit, detail: Math.min(height, 1440) };
+    try {
+        const size = renderer.getDrawingBufferSize(new THREE.Vector2());
+        if (size.x !== width || size.y !== height) {
+            renderer.setPixelRatio(1);
+            renderer.setSize(width, height, false);
+            glow.setSize(width, height);
+        }
+        uniforms.size.value.set(picture.width, picture.height);
+        camera.aspect = width / height;
+        aim();
+        for (let i = 0; !updateTiles() && i < 200; i++) await new Promise(done => setTimeout(done, 50));
+        paint();
+        if (paper?.width !== width || paper.height !== height) paper = Object.assign(document.createElement('canvas'), { width, height });
+        const context = paper.getContext('2d');
+        context.setTransform(1, 0, 0, 1, 0, 0);
+        context.drawImage(renderer.domElement, 0, 0);
+        context.scale(unit, unit);
+        if (named) writeLabels(context, title);
+        writeTitle(context, title);
+        return paper;
+    } finally {
+        picture = null;
+    }
+}
+
+function writeLabels(context, title) {
+    const size = Math.min(picture.width, picture.height) / 720;
+    context.textAlign = 'left';
+    context.textBaseline = 'middle';
+    placeLabels().forEach(({ element, align, x, y }) => {
+        const kind = element.className, text = element.textContent;
+        context.font = `${kind === 'runway' ? 600 : 400} 11.5px system-ui, 'Segoe UI', sans-serif`;
+        const wide = context.measureText(text).width + 8, [across, down] = align.split(',').map(each => parseFloat(each) / 100);
+        const [left, top] = [Math.max(6, x + across * wide), y + down * 16];
+        if (title && left < 320 * size && (top < 76 * size || top > picture.height - 64 * size)) return;
+        context.fillStyle = '#0d0f12b0';
+        context.beginPath();
+        context.roundRect(left, top, wide, 16, 4);
+        context.fill();
+        context.fillStyle = LABEL_COLORS[kind] ?? '#efefef';
+        context.fillText(text, left + 4, top + 8);
+    });
+}
+
+/** Sizes here are for a picture 720 pixels high. The sources have to be named in every picture. */
+function writeTitle(context, title) {
+    const size = Math.min(picture.width, picture.height) / 720;
+    const [width, height] = [picture.width / size, picture.height / size];
+    context.scale(size, size);
+    context.shadowColor = '#000';
+    context.shadowBlur = 6 * size;
+    context.textBaseline = 'alphabetic';
+    const write = (text, x, y, font, color) => {
+        context.font = `${font} system-ui, 'Segoe UI', sans-serif`;
+        context.fillStyle = color;
+        context.fillText(text, x, y);
+    };
+    context.textAlign = 'right';
+    write('© OpenStreetMap contributors · adsb.fi · adsb.lol', width - 12, height - 10, '10px', '#ffffff90');
+    if (title) {
+        context.textAlign = 'left';
+        write(airportName, 24, 40, '600 20px', '#efefef');
+        write(stamp(moment), 24, height - 24, '600 20px', '#efefef');
+        const swatches = { kind: [KIND_NAMES.slice(0, 2), KIND_COLORS], source: [SOURCE_NAMES, SOURCE_COLORS] }[settings.color];
+        let x = 24;
+        swatches?.[0].forEach((name, i) => {
+            context.fillStyle = swatches[1][i];
+            context.fillRect(x, 56, 14, 4);
+            write(name, x + 20, 62, '13px', '#d0d3d8');
+            x += context.measureText(name).width + 36;
+        });
+    }
+    context.shadowColor = 'transparent';
+}
+
+const clip = new Clip({
+    code: CODE, pose, orbit, look, runway: approach, place: placeCamera, hold: holdCamera, take: takePicture, draw, resize,
+    ready: () => Boolean(airport) && !night.busy,
+    nightShape: () => night.active ? night.settings.shape : null,
+    period: () => [start, end].map(time => isoDay(new Date(time * 1000))).filter((day, i, all) => !i || day !== all[0]).join('-to-'),
+    play() {
+        if (moment >= end) moment = start;
+        playing = true;
+    },
+    pause() { playing = false; }
+});
 
 // --- Pointing at a flight --------------------------------------------------
 
@@ -1000,7 +1218,7 @@ let hoverTimer = null;
 function hover(event) {
     const { clientX: x, clientY: y, buttons } = event;
     clearTimeout(hoverTimer);
-    if (buttons || playing || night.active) return $('tip').hidden = true;
+    if (buttons || playing || night.active || clip.active) return $('tip').hidden = true;
     hoverTimer = setTimeout(() => {
         const found = pick(x, y);
         $('tip').hidden = !found;
@@ -1087,7 +1305,7 @@ function bind() {
         const ahead = new THREE.Vector3(-Math.sin(controls.getAzimuthalAngle()), 0, -Math.cos(controls.getAzimuthalAngle()));
         stand('on the map', place, EYES_AT_HOME, place.clone().add(ahead));
     };
-    $('night-open').onclick = () => { if (airport && !night.busy) toggleNight(); };
+    $('night-open').onclick = () => { if (airport && !night.busy && !clip.active) toggleNight(); };
     $('night-zoom').oninput = () => {
         camera.fov = Math.atan(12 / (LENSES[0] * (LENSES[1] / LENSES[0]) ** $('night-zoom').valueAsNumber)) * 360 / Math.PI;
         draw();
@@ -1156,5 +1374,5 @@ else load();
 requestAnimationFrame(frame);
 setInterval(() => {
     // New flights, when the period is not over yet
-    if (!document.hidden && !playing && !night.busy && chosenPeriod()[1] > Date.now() / 1000) load(true);
+    if (!document.hidden && !playing && !night.busy && !clip.active && chosenPeriod()[1] > Date.now() / 1000) load(true);
 }, 60000);

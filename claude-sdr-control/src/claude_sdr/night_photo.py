@@ -44,7 +44,7 @@ COMPLETE = 6 * 3600             # s after the end of a day in which reports can 
 MAX_DAYS = 32
 
 MAX_PICTURE = 40_000_000        # bytes
-MAX_PICTURES = 7200
+MAX_PICTURES = 18000             # five minutes of 60 pictures per second
 IDLE = 90                       # s without a picture after which a video is given up
 VIDEO_NAME = re.compile(r'[A-Za-z0-9-]{1,80}\.mp4')
 
