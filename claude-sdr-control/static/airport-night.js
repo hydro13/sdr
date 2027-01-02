@@ -14,6 +14,7 @@
 import * as THREE from 'three';
 import { Land, MOST_LAMPS, dice } from './night-land.js';
 import * as sky from './night-sky.js';
+import { download, frameIn, makeVideo, pictureSize, videoLines } from './video-maker.js';
 
 const $ = id => document.getElementById(id);
 const FOOT = 0.0003048;
@@ -804,9 +805,7 @@ export class Night {
 
     /** Part of the window that is in the photo, in pixels of the page. */
     frame() {
-        const [across, down] = this.settings.shape.split(':').map(Number), shape = across / down;
-        const height = Math.min(innerHeight, innerWidth / shape);
-        return { width: height * shape, height, shape };
+        return frameIn(this.settings.shape, innerWidth, innerHeight);
     }
 
     useTargets(width, height, samples) {
@@ -910,10 +909,7 @@ export class Night {
 
     /** A canvas with a photo of the chosen shape. */
     take(view, open, close, lines, seed = 0) {
-        const { shape } = this.frame();
-        const even = value => 2 * Math.round(value / 2);
-        // lines is the short side
-        const [width, height] = shape >= 1 ? [even(lines * shape), lines] : [lines, even(lines / shape)];
+        const [width, height] = pictureSize(this.frame().shape, lines);
         const { renderer } = this.host;
         if (Math.max(width, height) > renderer.capabilities.maxTextureSize) throw new Error('This computer cannot make a picture that large.');
         const size = renderer.getDrawingBufferSize(new THREE.Vector2());
@@ -969,12 +965,8 @@ export class Night {
         return `night-${this.host.code}-${when.getFullYear()}-${two(when.getMonth() + 1)}-${two(when.getDate())}-${two(when.getHours())}${two(when.getMinutes())}${ending}`;
     }
 
-    download(address, name) {
-        Object.assign(document.createElement('a'), { href: address, download: name }).click();
-    }
-
     async work(task) {
-        if (this.busy) return;
+        if (this.busy || this.host.held()) return;
         this.busy = true;
         this.cancelled = false;
         this.showBusy();
@@ -1002,7 +994,7 @@ export class Night {
             const blob = await new Promise(done => paper.toBlob(done, 'image/png'));
             if (!blob) throw new Error('This computer cannot make a picture that large.');
             const address = URL.createObjectURL(blob);
-            this.download(address, this.fileName(`-${this.settings.photo}.png`));
+            download(address, this.fileName(`-${this.settings.photo}.png`));
             setTimeout(() => URL.revokeObjectURL(address), 60000);
             this.say(`Photo saved: ${paper.width} × ${paper.height}, ${(blob.size / 1e6).toFixed(1)} MB.`);
         });
@@ -1025,47 +1017,19 @@ export class Night {
 
     saveVideo() {
         return this.work(async () => {
-            const last = this.currentView(), [open, close] = this.shutterTimes(), { video: lines, seconds } = this.settings;
+            const last = this.currentView(), [open, close] = this.shutterTimes(), { seconds } = this.settings;
+            const lines = videoLines(this.frame().shape, this.settings.video);
             const fps = 30, count = seconds * fps, hold = this.startView ? 0 : fps;        // the finished picture stays for a second
-            const api = async (path, options) => {
-                const response = await fetch(`/api/adsb/videos${path}`, options);
-                if (!response.ok) throw new Error((await response.json().catch(() => ({}))).detail || 'The receiver computer does not answer.');
-                return response.json();
-            };
             this.say('Loading land and sky…');
             for (const part of this.startView ? [0, 1] : [1]) await this.ready(this.viewAt(part, last), open, close);
-            const jpeg = paper => new Promise(done => paper.toBlob(done, 'image/jpeg', 0.96));
-            let id = null;
-            const began = performance.now();
-            try {
-                let sending = Promise.resolve(), blob = null;
-                for (let i = 0; i < count + hold; i++) {
-                    if (this.cancelled) throw new Error('The video was cancelled.');
-                    if (i < count) {
-                        const part = (i + 1) / count, now = open + (close - open) * part;
-                        const view = this.viewAt(part, last);
-                        if (this.startView) await this.ready(view, open, close);
-                        const paper = this.take(view, open, now, lines, i);
-                        blob = await jpeg(paper);
-                        id ??= (await api('', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ width: paper.width, height: paper.height, fps, title: this.fileName('') }) })).id;
-                    }
-                    await sending;
-                    const picture = blob;
-                    sending = api(`/${id}/${i}`, { method: 'PUT', body: picture, headers: { 'Content-Type': 'image/jpeg' } });
-                    sending.catch(() => {});
-                    const left = (performance.now() - began) / (i + 1) * (count + hold - i - 1) / 1000;
-                    this.say(`Making the video: ${Math.floor((i + 1) / (count + hold) * 100)}%, ${left > 90 ? `${Math.round(left / 60)} min` : `${Math.ceil(left)} s`} left`);
+            this.say(await makeVideo({
+                fps, count, hold, title: this.fileName(''), say: text => this.say(text), cancelled: () => this.cancelled,
+                picture: async i => {
+                    const part = (i + 1) / count, view = this.viewAt(part, last);
+                    if (this.startView) await this.ready(view, open, close);
+                    return this.take(view, open, open + (close - open) * part, lines, i);
                 }
-                await sending;
-                this.say('Finishing the video…');
-                const made = await api(`/${id}/finish`, { method: 'POST' });
-                id = null;
-                this.download(`/api/adsb/videos/${made.name}`, made.name);
-                this.say(`Video saved: ${made.name}, ${(made.bytes / 1e6).toFixed(1)} MB.`);
-            } finally {
-                if (id) await api(`/${id}`, { method: 'DELETE' }).catch(() => {});
-            }
+            }));
         });
     }
 

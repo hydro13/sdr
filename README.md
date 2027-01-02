@@ -178,6 +178,8 @@ It uses what your receiver recorded, and fills the gaps with what others receive
 
 **Every other airport in the world** can be chosen too, when you keep a searchable copy of the archive with [adsblol-mirror](adsblol-mirror/README.md): set `SDR_ARCHIVE` in `.env` to its folder and install `duckdb`. A day takes some 5 to 20 seconds the first time somebody looks at it, and is then kept in the database. Airports and runways come from [OurAirports](https://ourairports.com/data/) (public domain), downloaded once into `claude-sdr-control/data/airports/`.
 
+**Clip** moves the camera for you while the flights of the period appear, and makes a video of it up to 4K with 60 pictures per second: a circle at the same height or rising and sinking, a spiral, there and back, or along the approach of a runway. Set how far it turns, how long it takes, and the height and distance at the start and the end; circles end where they began. It turns around the airport, or around any point you choose, like a holding pattern. **Record** keeps how you move the camera yourself, and takes out the shaking of the hand. The browser draws the pictures of a video one by one, so it is smooth even when the page is not. It works for night photos too.
+
 **Night photo** shows the flights as a camera on a tripod would, with the shutter open for a minute up to twelve hours. Choose where you stand, the lens and the exposure, and switch each part on or off: stars and planets, their trails, the moon, the landscape, the lights of towns, and the clouds and haze of that night. Save a picture up to 8K, or a time-lapse up to 4K in which the trails stay or fade, also with a moving camera. Videos need [FFmpeg](https://ffmpeg.org) on the computer with the server, and are also kept in `claude-sdr-control/data/videos/`.
 
 Flights, sky, land, roads and weather are real; the lamps of aircraft and roads and the shapes of clouds are simulated. The browser gets the land from [Terrain Tiles](https://github.com/tilezen/joerd/blob/master/docs/attribution.md), [EOxCloudless 2016](https://cloudless.eox.at) (CC BY 4.0), [OpenFreeMap](https://openfreemap.org) and NASA; the server gets weather reports from the [Iowa Environmental Mesonet](https://mesonet.agron.iastate.edu), or else from [Open-Meteo](https://open-meteo.com) (CC BY 4.0). Keep the sources with pictures that you share: a small line in the corner does that.
@@ -362,6 +364,7 @@ sdr/
     │   ├── adsb-dashboard.html/.css/.js  # ADS-B aircraft tracking
     │   ├── airport-routes.html/.css/.js  # Routes around Brussels Airport in 3D
     │   ├── airport-night.js           # Night photos and time-lapses of the routes
+    │   ├── airport-clip.js, video-maker.js  # Camera paths and recordings; making videos
     │   ├── night-sky.js, night-land.js   # Stars, planets and moon; land and lamps
     │   ├── rds-dashboard.html         # RDS decoder display
     │   ├── recon-dashboard.html       # Recon scanner
