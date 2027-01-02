@@ -10,7 +10,8 @@ import websockets
 from fastapi.testclient import TestClient
 
 import sdr_web_server as server
-from src.claude_sdr.decoders.weather_decoder import WeatherDecoder, rtl_433_path
+from src.claude_sdr.decoders.rtl_433_decoder import rtl_433_path
+from src.claude_sdr.decoders.weather_decoder import WeatherDecoder
 from src.claude_sdr.weather_sensors import HISTORY, MAX_SENSORS, WeatherSensors, read_values
 
 RATE = 2_400_000

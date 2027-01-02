@@ -149,14 +149,12 @@
       "id": "subghz",
       "name": "SubGHz",
       "icon": "🔓",
-      "description": "Sub-GHz decoder (car keys, remotes)",
-      "html": "subghz-dashboard.html",
-      "api": "/api/v1/subghz",
+      "description": "Remotes, doorbells and other short transmissions nearby",
+      "html": "subghz.html",
+      "api": "/api/subghz",
       "ws": "/ws/subghz",
       "status": "production",
-      "order": 12,
-      "portapack_app": "subghz",
-      "phase": "REPLAY mode working with sample data"
+      "order": 12
     },
     {
       "id": "gateway",
