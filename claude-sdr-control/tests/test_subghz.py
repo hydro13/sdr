@@ -226,3 +226,12 @@ def test_receive_switch_band_and_stop(fresh, monkeypatch):
             assert server.active_decoder is None and not server.subghz_status()['playing']
 
     asyncio.run(scenario())
+
+
+def test_more_gain_is_no_transmission():
+    """The gateway raises the gain in steps of 2 dB after a strong signal."""
+    rng = np.random.default_rng(1)
+    bursts = Bursts(1_000_000)
+    for second in range(8):
+        noise = rng.standard_normal(1_000_000) + 1j * rng.standard_normal(1_000_000)
+        assert bursts.process((10 ** (second / 10) * noise).astype(np.complex64)) == []

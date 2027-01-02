@@ -47,6 +47,8 @@ class BaseDecoder:
         self.total_samples: int = 0
         self.started_at: Optional[datetime] = None
         self.error: Optional[str] = None      # why the gateway refused the stream
+        self.lowered_db: int = 0              # gain that the gateway took away, see gain_guard.py
+        self.overloaded: bool = False         # too strong, even with the lowest gain
         self._decode_callback: Optional[Callable] = None
 
     def iq_from_bytes(self, raw_bytes: bytes) -> np.ndarray:
@@ -136,6 +138,8 @@ class BaseDecoder:
                                        f"Requested {self.frequency/1e6:.3f} MHz, "
                                        f"Gateway confirmed {confirmed_freq/1e6:.3f} MHz")
 
+                    self._set_gain_state(status_data)
+
                     # The gateway keeps its own rate if it was already streaming
                     self.sample_rate = status_data.get('sample_rate', self.sample_rate)
 
@@ -168,7 +172,10 @@ class BaseDecoder:
 
                         elif isinstance(message, str):
                             data = json.loads(message)
-                            if data.get('type') == 'frequency_changed':
+                            if data.get('type') == 'gain':
+                                self._set_gain_state(data)
+                            elif data.get('type') == 'frequency_changed':
+                                self._set_gain_state({})
                                 self.frequency = data.get('frequency', self.frequency)
                                 logger.info(f"[{self.name}] Frequency changed: "
                                             f"{self.frequency/1e6:.3f} MHz")
@@ -196,6 +203,10 @@ class BaseDecoder:
             logger.info(f"[{self.name}] Decoder stopped "
                         f"(batches: {self.batches_processed}, "
                         f"samples: {self.total_samples/1e6:.1f}M)")
+
+    def _set_gain_state(self, state: dict):
+        self.lowered_db = state.get('lowered_db', 0)
+        self.overloaded = state.get('overloaded', False)
 
     def on_frequency_changed(self, frequency: float):
         """Called once the gateway sends samples of a new frequency."""

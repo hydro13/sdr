@@ -24,6 +24,7 @@ from datetime import datetime
 from typing import Dict, Set, Optional, List
 
 # Import HackRF backend
+from gain_guard import GainGuard
 from hackrf_backend import HackRFBackend, HackRFError, HackRFNotFoundError
 
 # Import Phase 2 components
@@ -103,6 +104,7 @@ class SDRGateway:
         self.streaming_vga_gain = 20
         self.streaming_mode = 'iq_samples'  # Default: Looking Glass mode ('iq_samples' or 'spectrum_analysis')
         self.streaming_batch_samples = self.DEFAULT_BATCH_SAMPLES
+        self.gain_guard: Optional[GainGuard] = None    # of the running stream
         self.streaming_active = False
         self.streaming_subscribers = []  # List of {websocket, client_id}
         self.streaming_task: Optional[asyncio.Task] = None
@@ -705,6 +707,7 @@ class SDRGateway:
 
         # Start capture loop if not already running
         if not self.streaming_active:
+            self.gain_guard = None
             self.streaming_active = True
             self.streaming_task = asyncio.create_task(self.continuous_capture_loop())
             logger.info(f"[STREAMING] Capture loop started")
@@ -719,6 +722,7 @@ class SDRGateway:
             'sample_rate': self.streaming_sample_rate,
             'lna_gain': self.streaming_lna_gain,
             'vga_gain': self.streaming_vga_gain,
+            **self.gain_state(),
             'subscribers': len(self.streaming_subscribers)
         }))
 
@@ -1092,6 +1096,14 @@ class SDRGateway:
     # PHASE 5.1: Streaming Mode Helper Functions
     # =================================================================
 
+    def gain_state(self) -> Dict:
+        """How much the gain is lowered because of strong signals."""
+        guard = self.gain_guard if self.streaming_active else None
+        return {
+            'lowered_db': guard.lowered_db if guard else 0,
+            'overloaded': guard.overloaded if guard else False,
+        }
+
     async def register_streaming_subscriber(self, websocket, client_id):
         """Register client as streaming subscriber"""
         self.streaming_subscribers.append({
@@ -1135,6 +1147,8 @@ class SDRGateway:
                 await self.hackrf_backend.set_sample_rate(self.streaming_sample_rate)
                 await self.hackrf_backend.set_gains(self.streaming_lna_gain, self.streaming_vga_gain)
 
+                guard = self.gain_guard = GainGuard(
+                    self.streaming_lna_gain, self.streaming_vga_gain, self.streaming_sample_rate)
                 logger.info(f"[STREAMING] HackRF configured - starting continuous capture")
 
                 # The receiver stays on, so nothing is missed between batches
@@ -1144,6 +1158,13 @@ class SDRGateway:
                         batch_count += 1
 
                         samples = await self.hackrf_backend.read_stream(num_samples)
+
+                        notice = None
+                        if guard.check(samples):
+                            await self.hackrf_backend.set_gains(*guard.gains())
+                            notice = json.dumps({'type': 'gain', **self.gain_state()})
+                            logger.info(f"[STREAMING] Gain lowered by {guard.lowered_db} dB"
+                                        f"{', still too strong' if guard.overloaded else ''}")
 
                         # @anchor: gateway-streaming-mode-branching
                         # Mode-specific processing
@@ -1198,6 +1219,8 @@ class SDRGateway:
                         disconnected = []
                         for subscriber in self.streaming_subscribers:
                             try:
+                                if notice:
+                                    await subscriber['websocket'].send(notice)
                                 await subscriber['websocket'].send(message_data)
                             except Exception as e:
                                 logger.error(f"[STREAMING] Error sending to {subscriber['client_id']}: {e}")

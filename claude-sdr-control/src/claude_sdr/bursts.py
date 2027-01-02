@@ -24,6 +24,7 @@ MIN_ROW = 4                     # cells, 3.4 ms
 MIN_CELLS = 12
 MAX_KEPT = 1.0                  # seconds of samples kept to look at
 NOISE_TIME = 3.0                # seconds; what is always there becomes part of the noise
+MAX_RISE = 10                   # of the noise, as a ratio (10 dB); beyond that it is a signal
 REFERENCE = 50_000              # Hz, the strength is compared with the noise in this width
 SMOOTHING = 24                  # samples, 20 µs, for measuring pulses
 SHORTEST_PULSE = 80e-6
@@ -61,7 +62,9 @@ class Bursts:
         self._noise.append(np.median(power, axis=0) / np.log(2))        # its average, for noise
         noise = np.percentile(self._noise, 25, axis=0)
         cells = power.reshape(CELLS, SLOTS, SIZE).mean(axis=1)
-        ratio = cells / np.maximum(noise, 1e-12)
+        # Noise that rises everywhere at once comes from more gain, see gain_guard.py
+        rise = np.median(self._noise[-1][self._used] / np.maximum(noise[self._used], 1e-12))
+        ratio = cells / np.maximum(noise * np.clip(rise, 1, MAX_RISE), 1e-12)
         ratio = (ratio + np.roll(ratio, 1, axis=1) + np.roll(ratio, -1, axis=1)) / 3
         on = np.flatnonzero(np.any(ratio[:, self._used] > THRESHOLD, axis=1))
 
