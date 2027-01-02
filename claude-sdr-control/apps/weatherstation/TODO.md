@@ -14,7 +14,7 @@ Wireless thermometers and weather stations on 433.92 and 868.3 MHz. [rtl_433](ht
 
 ## Files
 
-- `src/claude_sdr/decoders/weather_decoder.py`: samples of the gateway to rtl_433
+- `src/claude_sdr/decoders/rtl_433_decoder.py`: samples of the gateway to rtl_433, shared with SubGHz
 - `src/claude_sdr/weather_sensors.py`: sensors heard, with a day of history
 - `static/weather.html`, `weather.js`: page; shares `listen.js`, `listen.css` and `waterfall.js` with Airband and FM radio
 - `tests/test_weather.py`: made-up thermometers through the whole chain

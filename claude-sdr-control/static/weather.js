@@ -4,7 +4,7 @@
 
 const BANDS = ['433.92', '868.3'];
 const PAGE = {
-    api: '/api/weather', ws: '/ws/weather',
+    api: '/api/weather', ws: '/ws/weather', bandKey: 'weather-band',
     onStatus, channelHz: band => band * 1e6, channelUnder: () => null,
     nearHz: 800e3, nearTick: 200e3, tuneText: band => `${band} MHz`,
     known: () => [],
@@ -48,17 +48,7 @@ function select(key) {
     showSensors();
 }
 
-function chooseBand(band) {
-    channel = band;
-    localStorage.setItem('weather-band', band);
-    rows = [];
-    paint();
-    showBand();
-    if (listening) tune();
-}
-
-function showBand() {
-    for (const button of $('bands').children) button.setAttribute('aria-pressed', button.value === channel);
+function showCount() {
     const count = sensors.filter(isSure).length;
     $('name').textContent = count ? `${count} sensor${count === 1 ? '' : 's'} heard` : 'No sensors heard yet';
     $('tuned-note').textContent = listening ? 'Most sensors send about once a minute' : '';
@@ -85,7 +75,7 @@ function showSensors() {
     const state = JSON.stringify([sensors, selected, names, kind, listening, sensors.map(each => ago(each.last_heard))]);
     if (state === shownSensors) return;
     shownSensors = state;
-    showBand();
+    showCount();
     const sure = sensors.filter(isSure), unsure = sensors.filter(each => !isSure(each));
     $('channels').replaceChildren(
         ...(sensors.length ? sure.map(sensorRow) : [h('p', { className: 'empty' }, 'Sensors appear here once they are heard.')]),
@@ -203,11 +193,7 @@ function onStatus(status) {
     sensors = status.sensors;
     $('others').hidden = !status.others;
     $('others').textContent = `Also heard ${status.others} message${status.others === 1 ? '' : 's'} of other devices, such as remotes.`;
-    if (status.playing && !listening && !attempt) {     // still receiving from before this page was opened
-        listening = true;
-        channel = BANDS.find(band => Number(band) === status.band_mhz);
-        showListening();
-    }
+    joinReception(status, BANDS);
     showSensors();
     if (!listening) return;
     if (!status.playing) {
@@ -220,7 +206,6 @@ function onStatus(status) {
     showState('Receiving', 'good');
 }
 
-$('bands').append(...BANDS.map(band => h('button', { value: band, onclick: () => chooseBand(band) }, `${band} MHz`)));
 $('rename').onclick = () => {
     const { key } = shownSensor();
     $('place').dataset.key = key;
@@ -242,6 +227,6 @@ $('place').onsubmit = event => {
 new ResizeObserver(() => { if (!$('sensor-body').hidden) drawGraph(); }).observe($('graph'));
 setInterval(showSensors, 10000);                    // "2 min ago" moves on
 
-showBand();
+buildBands(BANDS, showSensors);
 showSensors();
 startPage();

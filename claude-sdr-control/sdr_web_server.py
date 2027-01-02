@@ -43,7 +43,7 @@ from src.claude_sdr.controllers.portapack import PortaPackController
 from src.claude_sdr.parsers.adsb import ADSBParser
 from src.claude_sdr.parsers.aprs import APRSParser
 from src.claude_sdr.weather_sensors import WeatherSensors
-from src.claude_sdr.parsers.subghz import SubGHzParser
+from src.claude_sdr.transmissions import Transmissions
 from src.claude_sdr.parsers.recon import ReconParser
 from src.claude_sdr.adsb_api import create_adsb_router
 from src.claude_sdr.adsb_history import ADSBHistory, emergency_text
@@ -63,7 +63,7 @@ from src.claude_sdr.decoders import (
 from src.claude_sdr.decoders.adsb_decoder import receiver_position_from_env
 from src.claude_sdr.decoders.airband_decoder import channel_to_hz
 from src.claude_sdr.decoders.fm_decoder import check_station
-from src.claude_sdr.decoders.weather_decoder import BANDS as WEATHER_BANDS, rtl_433_path
+from src.claude_sdr.decoders.rtl_433_decoder import rtl_433_path
 from src.claude_sdr.rds import PROGRAM_TYPES
 from src.claude_sdr.database import (
     init_database,
@@ -182,13 +182,11 @@ parser: ADSBParser = None  # ADS-B parser
 aprs_parser: APRSParser = None  # APRS parser
 connected_websockets: List[WebSocket] = []  # ADS-B WebSocket clients
 connected_aprs_websockets: List[WebSocket] = []  # APRS WebSocket clients
-connected_subghz_websockets: List[WebSocket] = []  # SubGHz WebSocket clients
 connected_recon_websockets: List[WebSocket] = []  # Recon WebSocket clients
 connected_gateway_websockets: List[WebSocket] = []  # Gateway WebSocket clients (Phase 5.1)
 connected_lookingglass_websockets: List[WebSocket] = []  # Looking Glass WebSocket clients (Phase 5.1)
 
 # New module parsers
-subghz_parser: Optional[SubGHzParser] = None
 recon_parser: Optional[ReconParser] = None
 replay_mode: bool = True  # Toggle between LIVE and REPLAY mode (default: REPLAY to prevent blocking)
 update_interval: float = 2.0  # Update interval in seconds (configurable via API)
@@ -215,7 +213,6 @@ active_portapack_app: Optional[str] = None
 
 # Gateway decoder instances (IQ → decoded data → existing parsers)
 adsb_decoder: Optional[ADSBDecoder] = None
-subghz_decoder: Optional[SubGHzDecoder] = None
 aprs_decoder: Optional[APRSDecoder] = None
 recon_decoder: Optional[ReconDecoder] = None
 active_decoder: Optional[str] = None  # Which decoder is currently running
@@ -230,6 +227,9 @@ fm_stations: Dict[float, dict] = {}  # Found since the start: MHz -> name, type 
 weather_decoder: Optional[WeatherDecoder] = None
 weather_listeners: Dict[WebSocket, asyncio.Queue] = {}
 weather_sensors = WeatherSensors()  # Heard since the start
+subghz_decoder: Optional[SubGHzDecoder] = None
+subghz_listeners: Dict[WebSocket, asyncio.Queue] = {}
+subghz_transmissions = Transmissions()
 
 # Airband state (live aviation voice)
 airband_decoder: Optional[AirbandDecoder] = None
@@ -452,7 +452,7 @@ async def stop_gateway_decoder():
 
 async def _start_gateway_decoder(decoder_name: str):
     global active_decoder, active_decoder_task
-    global adsb_decoder, subghz_decoder, aprs_decoder, recon_decoder
+    global adsb_decoder, aprs_decoder, recon_decoder
 
     # Stop any running decoder first and wait for Gateway to fully release HackRF
     if active_decoder:
@@ -466,7 +466,6 @@ async def _start_gateway_decoder(decoder_name: str):
     # Map decoder name to decoder instance and parser
     decoder_map = {
         'adsb': ('adsb', ADSBDecoder, parser, 'parse_line'),
-        'subghz': ('subghz', SubGHzDecoder, subghz_parser, 'parse_line'),
         'aprs': ('aprs', APRSDecoder, aprs_parser, 'parse_packet'),
         'recon': ('recon', ReconDecoder, recon_parser, 'parse_line'),
     }
@@ -495,8 +494,6 @@ async def _start_gateway_decoder(decoder_name: str):
     # Store decoder reference
     if decoder_name == 'adsb':
         adsb_decoder = dec
-    elif decoder_name == 'subghz':
-        subghz_decoder = dec
     elif decoder_name == 'aprs':
         aprs_decoder = dec
     elif decoder_name == 'recon':
@@ -739,51 +736,6 @@ async def aprs_update_loop():
             logger.error(f"[ERROR] APRS update loop: {e}")
 
         # Update based on configured interval
-        await asyncio.sleep(update_interval if data_source_mode in ('replay', 'gateway') else live_update_interval)
-
-# ========== SubGHz Update Loop ==========
-async def subghz_update_loop():
-    """Background task to update SubGHz capture data and broadcast to clients"""
-    global subghz_parser
-
-    while True:
-        try:
-            if connected_subghz_websockets:
-                log_data = ""
-
-                if data_source_mode == 'replay':
-                    local_log = Path(__file__).parent / "logs" / "SUBGHZ" / "SUBGHZ.TXT"
-                    if local_log.exists():
-                        subghz_parser.clear()
-                        log_data = local_log.read_text(encoding='utf-8', errors='ignore')
-                elif data_source_mode == 'serial' and portapack and portapack.connected and active_portapack_app == 'subghzd':
-                    log_data = await asyncio.to_thread(safe_serial_read, portapack.read_subghz_log)
-                elif data_source_mode == 'gateway' and active_decoder == 'subghz':
-                    log_data = None  # Parser fed by subghz_decoder
-
-                if log_data is not None and log_data:
-                    for line in log_data.split('\n'):
-                        subghz_parser.parse_line(line.strip())
-
-                signals_list = subghz_parser.get_signals_list(sort_by='timestamp')
-
-                data = {
-                    'timestamp': datetime.now().isoformat(),
-                    'signals': [sig.to_dict() for sig in signals_list[:100]],
-                    'stats': subghz_parser.get_stats()
-                }
-
-                message = json.dumps(data)
-                for ws in connected_subghz_websockets[:]:
-                    try:
-                        await ws.send_text(message)
-                    except:
-                        if ws in connected_subghz_websockets:
-                            connected_subghz_websockets.remove(ws)
-
-        except Exception as e:
-            logger.error(f"[ERROR] SubGHz update loop: {e}")
-
         await asyncio.sleep(update_interval if data_source_mode in ('replay', 'gateway') else live_update_interval)
 
 # ========== Recon Update Loop ==========
@@ -1065,19 +1017,17 @@ async def startup_event():
     logger.info("[OK] APRS parser initialized")
 
     # Initialize new module parsers
-    global subghz_parser, recon_parser
-    subghz_parser = SubGHzParser()
+    global recon_parser
     recon_parser = ReconParser()
-    logger.info("[OK] New module parsers initialized (SubGHz, Recon)")
+    logger.info("[OK] New module parsers initialized (Recon)")
 
     # Start background update loops
     asyncio.create_task(aircraft_update_loop())
     asyncio.create_task(adsb_history_loop())
     asyncio.create_task(aprs_update_loop())
-    asyncio.create_task(subghz_update_loop())
     asyncio.create_task(recon_update_loop())
     asyncio.create_task(gateway_update_loop())
-    logger.info("[OK] Background update loops started (ADS-B + APRS + Weather + SubGHz + Recon + Gateway)")
+    logger.info("[OK] Background update loops started (ADS-B + APRS + Recon + Gateway)")
 
     # Start cache cleanup loop
     asyncio.create_task(cache_cleanup_loop())
@@ -1187,6 +1137,12 @@ async def websocket_weather(websocket: WebSocket):
     await serve_listener(websocket, weather_listeners, weather_status)
 
 
+@app.websocket("/ws/subghz")
+async def websocket_subghz(websocket: WebSocket):
+    """Remotes and other short transmissions."""
+    await serve_listener(websocket, subghz_listeners, subghz_status)
+
+
 @app.websocket("/ws/{app_id}")
 async def websocket_app(websocket: WebSocket, app_id: str):
     """WebSocket endpoint routing per app"""
@@ -1194,8 +1150,6 @@ async def websocket_app(websocket: WebSocket, app_id: str):
         await websocket_adsb(websocket)
     elif app_id == "aprs":
         await websocket_aprs(websocket)
-    elif app_id == "subghz":
-        await websocket_subghz(websocket)
     elif app_id == "recon":
         await websocket_recon(websocket)
     elif app_id == "gateway":
@@ -1237,20 +1191,6 @@ async def websocket_aprs(websocket: WebSocket):
         if websocket in connected_aprs_websockets:
             connected_aprs_websockets.remove(websocket)
         logger.info(f"[OK] WebSocket disconnected (APRS). Total clients: {len(connected_aprs_websockets)}")
-
-async def websocket_subghz(websocket: WebSocket):
-    """WebSocket handler for SubGHz app"""
-    await websocket.accept()
-    connected_subghz_websockets.append(websocket)
-    logger.info(f"[OK] WebSocket connected (SubGHz). Total clients: {len(connected_subghz_websockets)}")
-
-    try:
-        while True:
-            await websocket.receive_text()
-    except WebSocketDisconnect:
-        if websocket in connected_subghz_websockets:
-            connected_subghz_websockets.remove(websocket)
-        logger.info(f"[OK] WebSocket disconnected (SubGHz). Total clients: {len(connected_subghz_websockets)}")
 
 async def websocket_recon(websocket: WebSocket):
     """WebSocket handler for Recon Scanner app"""
@@ -1387,20 +1327,46 @@ def weather_broadcast(block: Optional[bytes]):
     queue_for_listeners(weather_listeners, block, weather_status(), weather_decoder)
 
 
-async def weather_tune(band_mhz: float):
-    """Receive a band of weather sensors, instead of whatever uses the HackRF now."""
-    global weather_decoder
+async def tune_band(name: str, running, band_mhz: float, create, broadcast):
+    """Receive a band with rtl_433, instead of whatever uses the HackRF now; returns the decoder."""
     async with decoder_lock:
-        if active_decoder == 'weather' and weather_decoder.active and weather_decoder.band_mhz == band_mhz:
-            return
-        # A new decoder for another band: the gateway lets a stream end before it starts the next
-        if active_decoder == 'weather':
+        if active_decoder == name:
+            if running.active and running.band_mhz == band_mhz:
+                return running
+            # The gateway lets a stream end before it starts one on another frequency
             await _stop_gateway_decoder()
             await asyncio.sleep(1.5)
-        decoder = WeatherDecoder(band_mhz, lambda message: weather_sensors.add(
-            message, band_mhz, datetime.now().astimezone()))
-        await start_listening('weather', decoder, weather_broadcast)
-        weather_decoder = decoder
+        decoder = create()
+        await start_listening(name, decoder, broadcast)
+        return decoder
+
+
+async def weather_tune(band_mhz: float):
+    global weather_decoder
+    weather_decoder = await tune_band('weather', weather_decoder, band_mhz, lambda: WeatherDecoder(
+        band_mhz, lambda message: weather_sensors.add(message, band_mhz, datetime.now().astimezone())),
+        weather_broadcast)
+
+
+def subghz_status() -> dict:
+    """What the SubGHz page shows; it gets the transmissions when the version changes."""
+    return {
+        'type': 'subghz_status',
+        'playing': active_decoder == 'subghz' and subghz_decoder.active,
+        'band_mhz': subghz_decoder.band_mhz if subghz_decoder else None,
+        'version': subghz_transmissions.version,
+        'error': subghz_decoder.error if subghz_decoder else None,
+    }
+
+
+def subghz_broadcast(block: Optional[bytes]):
+    queue_for_listeners(subghz_listeners, block, subghz_status(), subghz_decoder)
+
+
+async def subghz_tune(band_mhz: float):
+    global subghz_decoder
+    subghz_decoder = await tune_band('subghz', subghz_decoder, band_mhz, lambda: SubGHzDecoder(
+        band_mhz, subghz_transmissions.add), subghz_broadcast)
 
 
 def airband_status() -> dict:
@@ -1824,7 +1790,7 @@ async def get_data_source_mode():
         'active_decoder': active_decoder,
         'decoder_status': decoder_status,
         'gateway_url': gateway_url,
-        'available_decoders': ['adsb', 'subghz', 'aprs', 'recon']
+        'available_decoders': ['adsb', 'aprs', 'recon']
     }
 
 
@@ -1836,11 +1802,11 @@ async def api_start_decoder(decoder_name: str):
     Automatically switches to gateway mode.
     Only ONE decoder can run at a time (HackRF is single-channel).
 
-    decoder_name: adsb, subghz, aprs, recon
+    decoder_name: adsb, aprs, recon
     """
     global data_source_mode, replay_mode
 
-    valid_decoders = ['adsb', 'subghz', 'aprs', 'recon']
+    valid_decoders = ['adsb', 'aprs', 'recon']
     if decoder_name not in valid_decoders:
         return {'status': 'error', 'message': f'Unknown decoder: {decoder_name}. Available: {valid_decoders}'}
 
@@ -1921,16 +1887,21 @@ async def api_fm_status():
 
 # ── Weather Station API ──────────────────────────────────────────
 
-@app.post("/api/weather/tune/{band_mhz}")
-async def api_weather_tune(band_mhz: float):
-    """Receive weather sensors on 433.92 or 868.3 MHz."""
-    if band_mhz not in WEATHER_BANDS:
+async def band_problem(band_mhz: float, bands) -> Optional[JSONResponse]:
+    """The answer for a page when a band cannot be received, else None."""
+    if band_mhz not in bands:
         return JSONResponse(status_code=400, content={
-            'status': 'error', 'message': 'Use ' + ' or '.join(map(str, WEATHER_BANDS))})
+            'status': 'error', 'message': 'Use one of ' + ', '.join(map(str, bands))})
     if not rtl_433_path():
         return JSONResponse(status_code=501, content={
             'status': 'error', 'message': 'rtl_433 is not installed, see the README'})
-    problem = await gateway_problem()
+    return await gateway_problem()
+
+
+@app.post("/api/weather/tune/{band_mhz}")
+async def api_weather_tune(band_mhz: float):
+    """Receive weather sensors on 433.92 or 868.3 MHz."""
+    problem = await band_problem(band_mhz, WeatherDecoder.BANDS)
     if problem:
         return problem
     await weather_tune(band_mhz)
@@ -1959,6 +1930,40 @@ async def api_weather_history(key: str):
     if key not in weather_sensors.sensors:
         return JSONResponse(status_code=404, content={'status': 'error', 'message': 'Sensor not heard'})
     return {'key': key, 'history': weather_sensors.history(key)}
+
+
+# ── SubGHz API ───────────────────────────────────────────────────
+
+@app.post("/api/subghz/tune/{band_mhz}")
+async def api_subghz_tune(band_mhz: float):
+    """Receive short transmissions around 315, 433.92, 868.3 or 915 MHz."""
+    problem = await band_problem(band_mhz, SubGHzDecoder.BANDS)
+    if problem:
+        return problem
+    await subghz_tune(band_mhz)
+    return {'status': 'ok', 'band_mhz': band_mhz}
+
+
+@app.post("/api/subghz/stop")
+async def api_subghz_stop():
+    """Stop receiving; leaves other decoders alone."""
+    async with decoder_lock:
+        if active_decoder == 'subghz':
+            await _stop_gateway_decoder()
+    subghz_broadcast(None)
+    return {'status': 'ok'}
+
+
+@app.get("/api/subghz/status")
+async def api_subghz_status():
+    """Band, and the version of the list of transmissions."""
+    return subghz_status()
+
+
+@app.get("/api/subghz/transmissions")
+async def api_subghz_transmissions():
+    """The latest transmissions, the newest first."""
+    return {'version': subghz_transmissions.version, 'transmissions': subghz_transmissions.to_list()}
 
 
 # ── Airband API ──────────────────────────────────────────────────
@@ -3401,14 +3406,6 @@ async def init_looking_glass_settings(db: Session = Depends(get_db)):
 
 # ========== Recorded Data for the APIs ==========
 
-def _ensure_subghz_data():
-    """Load SubGHz data from log if parser is empty"""
-    if subghz_parser and len(subghz_parser.signals) == 0 and replay_mode:
-        local_log = Path(__file__).parent / "logs" / "SUBGHZ" / "SUBGHZ.TXT"
-        if local_log.exists():
-            for line in local_log.read_text(encoding='utf-8', errors='ignore').split('\n'):
-                subghz_parser.parse_line(line.strip())
-
 def _ensure_recon_data():
     """Load Recon data from log if parser is empty"""
     if recon_parser and len(recon_parser.signals) == 0 and replay_mode:
@@ -3416,32 +3413,6 @@ def _ensure_recon_data():
         if local_log.exists():
             for line in local_log.read_text(encoding='utf-8', errors='ignore').split('\n'):
                 recon_parser.parse_line(line.strip())
-
-# ========== SubGHz API Endpoints ==========
-
-@app.get("/api/v1/subghz/signals")
-async def get_subghz_signals():
-    """Get all captured SubGHz signals"""
-    if not subghz_parser:
-        return JSONResponse(content={'status': 'error', 'message': 'SubGHz parser not initialized'}, status_code=503)
-
-    _ensure_subghz_data()
-    signals = subghz_parser.get_signals_list(sort_by='timestamp')
-    return {
-        'status': 'ok',
-        'signals': [sig.to_dict() for sig in signals[:100]],
-        'stats': subghz_parser.get_stats(),
-        'timestamp': datetime.now().isoformat()
-    }
-
-@app.get("/api/v1/subghz/stats")
-async def get_subghz_stats():
-    """Get SubGHz capture statistics"""
-    if not subghz_parser:
-        return JSONResponse(content={'status': 'error', 'message': 'SubGHz parser not initialized'}, status_code=503)
-
-    _ensure_subghz_data()
-    return {'status': 'ok', 'stats': subghz_parser.get_stats()}
 
 # ========== Recon API Endpoints ==========
 

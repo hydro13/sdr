@@ -1,76 +1,23 @@
-# SubGHz App - TODO List
+# SubGHz
 
-**App**: SubGHz (Sub-Gigahertz Communication)
-**Status**: PRODUCTION (REPLAY + LIVE mode)
-**Last Updated**: 2026-02-16
+A log of remotes, doorbells, alarm sensors and other short transmissions around 315, 433.92, 868.3 and 915 MHz. It only receives. Needs [rtl_433](https://github.com/merbanan/rtl_433), see `apps/weatherstation/TODO.md`.
 
----
+- Every transmission is found by its strength, with its frequency, duration and pulses.
+- rtl_433 tells which device it was. What it reads without a clear transmission at that moment is left out.
+- Remotes with a fixed code of short and long pulses (EV1527 and the like) are read here, whatever their clock.
+- Tyre pressure sensors are shown without their number, which would tell which cars pass by.
 
-## What is SubGHz?
+## Ideas
 
-SubGHz refers to wireless communication below 1 GHz, commonly used for:
+- [ ] Keep the log after a restart
+- [ ] A message when a chosen device is heard, such as the doorbell
+- [ ] Read more kinds of pulses, such as Manchester
 
-- Remote controls (garage doors, gates)
-- Car key fobs (rolling code detection)
-- Wireless doorbells
-- Security sensors
-- IoT/home automation devices
+## Files
 
-**Common Frequencies**: 315, 390, 418, 433.92, 868.35, 915 MHz
-
----
-
-## COMPLETED
-
-- [x] **SubGHz Parser** - `src/claude_sdr/parsers/subghz.py`
-  - Protocol detection: Princeton, KeeLoq, Nice FLO, CAME, Honeywell, Oregon, X10
-  - Rolling code detection flag
-  - Device type classification (car_key, remote, doorbell, gate, sensor)
-  - RSSI tracking, frequency counting, protocol statistics
-- [x] **Dashboard** - `static/subghz-dashboard.html`
-  - Captured signals table (ID, time, freq, protocol, device, RSSI)
-  - Signal detail panel (protocol info, device type, raw hex data)
-  - Color-coded device badges per type
-  - Protocol statistics bar with counts
-  - Rolling code indicator (RC badge)
-- [x] **Server Integration** - `sdr_web_server.py`
-  - WebSocket endpoint `/ws/subghz`
-  - REST API `/api/v1/subghz/signals`, `/api/v1/subghz/stats`
-  - Background update loop (REPLAY + LIVE mode)
-- [x] **Sample Data** - `logs/SUBGHZ/SUBGHZ.TXT`
-  - 200 signal captures across 8 protocols
-  - Car keys (VW, Renault), gate openers, doorbells, sensors
-- [x] **LIVE Mode** - `portapack.py:read_subghz_log()`
-  - Serial reading from PortaPack `LOGS/SUBGHZ/SUBGHZ.TXT`
-
----
-
-## TODO (Phase 2: Enhancements)
-
-- [ ] **Signal library** - Save/name known signals
-- [ ] **Bit pattern visualization** - Visual bit representation
-- [ ] **Timing analysis** - Pulse width/gap analysis
-- [ ] **Signal export** - Download captures for Flipper Zero format
-- [ ] **Protocol auto-detect** - Improve unknown signal identification
-
----
-
-## CRITICAL WARNINGS
-
-- Replaying captured signals may be ILLEGAL
-- Car keys/garage doors: Only test your own devices
-- Check local frequency regulations before transmitting
-
----
-
-## Related Files
-
-- Parser: `src/claude_sdr/parsers/subghz.py`
-- Dashboard: `static/subghz-dashboard.html`
-- Sample data: `logs/SUBGHZ/SUBGHZ.TXT`
-- PortaPack app: `subghz`
-
----
-
-**Maintained by**: Robin (RetryR)
-**Last Review**: 2026-02-16
+- `src/claude_sdr/decoders/rtl_433_decoder.py`: samples of the gateway to rtl_433, shared with the weather station
+- `src/claude_sdr/decoders/subghz_decoder.py`: matches transmissions and devices
+- `src/claude_sdr/bursts.py`: finds and measures transmissions, reads simple remotes
+- `src/claude_sdr/transmissions.py`: the log
+- `static/subghz.html`, `subghz.js`: page
+- `tests/test_subghz.py`: made-up remotes through the whole chain

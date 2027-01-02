@@ -1,6 +1,6 @@
 // Shared by the pages that let you listen to one channel (airband and FM radio): sound
 // from the server, tuning and state. The page defines PAGE and the variable `channel`.
-// Without PAGE.volumeKey there is no sound (weather station).
+// Without PAGE.volumeKey there is no sound (weather station and SubGHz).
 'use strict';
 
 const AUDIO_RATE = 48000;
@@ -140,6 +140,33 @@ for (const tab of document.querySelectorAll('#tabs button')) {
             $(`view-${each.dataset.view}`).hidden = each !== tab;
         }
     };
+}
+
+/** Buttons to choose a band, for the pages that receive a whole band; chosen() follows a choice. */
+function buildBands(bands, chosen) {
+    $('bands').append(...bands.map(band => h('button', { value: band, onclick: () => {
+        channel = band;
+        localStorage.setItem(PAGE.bandKey, band);
+        rows = [];
+        paint();
+        showBand();
+        chosen();
+        if (listening) tune();
+    } }, band, h('span', {}, ' MHz'))));
+    showBand();
+}
+
+function showBand() {
+    for (const button of $('bands').children) button.setAttribute('aria-pressed', button.value === channel);
+}
+
+/** The server may still be receiving from before this page was opened. */
+function joinReception(status, bands) {
+    if (!status.playing || listening || attempt) return;
+    listening = true;
+    channel = bands.find(band => Number(band) === status.band_mhz);
+    showListening();
+    showBand();
 }
 
 /** Called by the page once it is ready. */

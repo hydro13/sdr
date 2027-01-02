@@ -13,7 +13,7 @@ Decoders:
     - ReconDecoder:   Sweeps frequencies, FFT-based signal detection
     - FMDecoder:      87.5-108 MHz, FM radio sound and RDS
     - WeatherDecoder: 433/868 MHz, weather sensors, through rtl_433
-    - SubGHzDecoder:  433.92 MHz, OOK pulses of remotes
+    - SubGHzDecoder:  315-915 MHz, remotes and other short transmissions, through rtl_433
     - APRSDecoder:    144.800 MHz, FM demod + Bell 202 AFSK
 """
 
