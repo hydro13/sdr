@@ -1119,6 +1119,7 @@ async def websocket_recon(websocket: WebSocket):
 def queue_for_listeners(listeners: dict, pcm: Optional[bytes], status: dict, decoder):
     """Queue sound and status for every browser, without waiting for any of them."""
     if pcm is not None and decoder:
+        status['gain'] = {'lowered_db': decoder.lowered_db, 'overloaded': decoder.overloaded}
         status['spectrum'] = {
             'center_hz': decoder.frequency,
             'bin_hz': decoder.default_sample_rate / decoder.FFT_SIZE,

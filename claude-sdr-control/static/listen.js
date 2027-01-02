@@ -27,6 +27,22 @@ function showState(text, kind = '') {
 
 const showIdle = () => showState('Not listening');
 
+/** Tells that the gateway lowered the gain because of strong signals; see gain_guard.py. */
+function showGain({ lowered_db = 0, overloaded = false } = {}) {
+    let note = $('gain-note');
+    if (!note) {
+        note = h('p', { id: 'gain-note' });
+        note.setAttribute('role', 'status');
+        $('receiver').after(note);
+    }
+    note.hidden = !lowered_db;
+    note.classList.toggle('bad', overloaded);
+    const text = overloaded
+        ? 'Much too strong, even with the lowest gain. Disconnect the antenna or move away from the transmitter to protect the HackRF.'
+        : `Very strong signal: gain lowered by ${lowered_db} dB. It comes back by itself.`;
+    if (note.textContent !== text) note.textContent = text;
+}
+
 async function getJson(path) {
     const reply = await fetch(path);
     const data = await reply.json().catch(() => ({}));
@@ -83,6 +99,7 @@ function stop(problem = '') {
     attempt++;
     clearTimeout(silence);
     listening = false;
+    showGain();
     audio?.close();
     audio = null;
     showListening();
@@ -118,7 +135,12 @@ function connect() {
     const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${PAGE.ws}`);
     ws.binaryType = 'arraybuffer';
     ws.onopen = () => { if (!listening) showIdle(); };
-    ws.onmessage = ({ data }) => data instanceof ArrayBuffer ? play(data) : PAGE.onStatus(JSON.parse(data));
+    ws.onmessage = ({ data }) => {
+        if (data instanceof ArrayBuffer) return play(data);
+        const status = JSON.parse(data);
+        if (status.gain && listening) showGain(status.gain);
+        PAGE.onStatus(status);
+    };
     ws.onclose = () => {
         showState('Connection lost, trying again…', 'bad');
         setTimeout(connect, 2000);

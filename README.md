@@ -103,6 +103,10 @@ These pages are shown with example data, not with received signals:
 - **GPS Module** -- For location-aware applications
 - **External Amplifier** -- For improved reception
 
+### Strong Signals
+
+The HackRF One takes at most **-5 dBm** at its antenna connector; more [can damage it](https://hackrf.readthedocs.io/en/latest/hackrf_one.html). The app never switches on its RF amplifier, and the gateway lowers the other gains within a second when a signal is too strong, and raises them again afterwards. That keeps reception readable, but does not limit what enters the connector: stay away from transmitters nearby, or use an attenuator.
+
 ## Software Requirements
 
 ### System Requirements
@@ -329,6 +333,7 @@ sdr/
     │
     ├── sdr-gateway/src/               # HackRF IQ Gateway (port 5053)
     │   ├── gateway_service.py
+    │   ├── gain_guard.py              # Lowers the gain when signals are too strong
     │   ├── hackrf_backend.py
     │   ├── spectrum_analyzer.py
     │   └── ...

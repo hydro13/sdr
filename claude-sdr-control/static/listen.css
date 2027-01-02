@@ -97,6 +97,10 @@
 .subghz #sensor { flex: 1.2; }
 .subghz #sensor-body { overflow-y: auto; }
 
+#gain-note { flex: none; padding: 8px 20px; background: #4a3a12; border-bottom: 1px solid var(--line); }
+#gain-note.bad { background: #6b1f1f; font-weight: 600; }
+#gain-note[hidden] { display: none; }
+
 /* --- APRS: a map --- */
 
 .aprs select#bands { height: 42px; }
