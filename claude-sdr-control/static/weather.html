@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Weather Station</title>
+    <link rel="stylesheet" href="adsb-dashboard.css">
+    <link rel="stylesheet" href="listen.css">
+    <script src="listen.js" defer></script>
+    <script src="weather.js" defer></script>
+    <script src="waterfall.js" defer></script>
+</head>
+<body class="weather">
+    <main id="map-area">
+        <section id="receiver" aria-label="Receiver">
+            <button id="listen" class="primary" aria-pressed="false">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path id="listen-icon"/></svg><span id="listen-text">Listen</span>
+            </button>
+            <div id="bands" role="group" aria-label="Band"></div>
+            <div id="tuned"><strong id="name"></strong><span id="tuned-note"></span></div>
+        </section>
+        <section id="sensor" aria-label="Sensor">
+            <p id="sensor-empty" class="empty"></p>
+            <div id="sensor-body" hidden>
+                <div id="sensor-head">
+                    <div><strong id="sensor-name"></strong><span id="sensor-note"></span></div>
+                    <button id="rename">Rename</button>
+                </div>
+                <div id="values" role="group" aria-label="Values; choose one for the graph"></div>
+                <div id="graph"></div>
+            </div>
+        </section>
+        <div id="scale"></div>
+        <div id="spectrum">
+            <canvas id="waterfall" role="img" aria-label="Signal strength per frequency, the newest at the top"></canvas>
+            <div id="marker"></div>
+            <p id="waterfall-empty" class="empty">Transmissions of sensors and remotes show up here as short dashes.</p>
+            <div id="pointer" hidden></div>
+            <div id="legend">
+                <span>Above the noise</span>
+                <div><div id="legend-bar"></div><div id="legend-ticks"><span>0 dB</span><span>10</span><span>20</span><span>30</span></div></div>
+            </div>
+        </div>
+        <form id="place" class="floating" hidden>
+            <strong>Name this sensor</strong>
+            <div class="fields"><label>Name <input id="save-name" maxlength="40"></label></div>
+            <div class="actions">
+                <button type="button" id="save-cancel">Cancel</button>
+                <button class="primary">Save</button>
+            </div>
+        </form>
+    </main>
+
+    <aside id="panel">
+        <header>
+            <div id="status" role="status"><span id="status-dot"></span><span id="status-text">Connecting…</span></div>
+        </header>
+        <section class="view">
+            <div class="scroll"><div id="channels"></div></div>
+            <p id="others" class="fine" hidden></p>
+        </section>
+    </aside>
+</body>
+</html>

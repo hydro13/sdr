@@ -1,66 +1,20 @@
-# WeatherStation App - TODO List
+# Weather Station
 
-**App**: Weather Station Receiver
-**Status**: PRODUCTION (REPLAY + LIVE mode)
-**Last Updated**: 2026-02-16
+Wireless thermometers and weather stations on 433.92 and 868.3 MHz. [rtl_433](https://github.com/merbanan/rtl_433) decodes them:
 
----
+- macOS: `brew install rtl_433`
+- Debian, Ubuntu: `apt install rtl-433`
+- Windows: put `rtl_433.exe` of its releases in the PATH
 
-## What is WeatherStation Receiver?
+## Ideas
 
-Weather station receiver for decoding transmissions from consumer weather stations:
+- [ ] Keep the history after a restart
+- [ ] Switch between both bands by itself
+- [ ] Wireless M-Bus and other devices that rtl_433 knows
 
-- Acurite, Fine Offset, LaCrosse, Oregon Scientific
-- Temperature, humidity, pressure, wind, rain, UV
-- 433/868/915 MHz ISM bands
+## Files
 
----
-
-## COMPLETED
-
-- [x] **Weather Parser** - `src/claude_sdr/parsers/weatherstation.py`
-  - WeatherSensor and WeatherReading dataclasses
-  - Temperature, humidity, pressure, wind speed/gust/direction, rain, UV
-  - History tracking (last 1440 readings = 24h at 1/min)
-  - Multi-sensor support with per-sensor history
-  - Battery status tracking
-- [x] **Dashboard** - `static/weatherstation-dashboard.html`
-  - 6 weather cards (temp, humidity, pressure, wind, direction, rain)
-  - Wind direction compass arrow with CSS rotation
-  - Chart.js temperature 24h line chart (multi-sensor)
-  - Chart.js humidity chart
-  - Sensor table with color-coded temps and battery status
-- [x] **Server Integration** - `sdr_web_server.py`
-  - WebSocket endpoint `/ws/weatherstation`
-  - REST API `/api/v1/weather/sensors`, `/api/v1/weather/sensor/{id}/history`
-  - Background update loop (REPLAY + LIVE mode)
-- [x] **Sample Data** - `logs/WEATHER/WEATHER.TXT`
-  - 4320 entries: 24h x 3 sensors with realistic daily curves
-  - Temperature sine wave (3-13C), humidity inverse, pressure oscillation
-- [x] **LIVE Mode** - `portapack.py:read_weatherstation_log()`
-  - Serial reading from PortaPack `LOGS/WEATHER/WEATHER.TXT`
-
----
-
-## TODO (Phase 2: Enhancements)
-
-- [ ] **Pressure trend** - Rising/falling indicator
-- [ ] **Wind rose** - Directional wind distribution chart
-- [ ] **Rain accumulation** - Daily/weekly totals
-- [ ] **Weather alerts** - Temperature/humidity threshold notifications
-- [ ] **Export data** - Download as CSV/JSON
-- [ ] **Home Assistant** - MQTT integration
-
----
-
-## Related Files
-
-- Parser: `src/claude_sdr/parsers/weatherstation.py`
-- Dashboard: `static/weatherstation-dashboard.html`
-- Sample data: `logs/WEATHER/WEATHER.TXT`
-- PortaPack app: `weatherstation`
-
----
-
-**Maintained by**: Robin (RetryR)
-**Last Review**: 2026-02-16
+- `src/claude_sdr/decoders/weather_decoder.py`: samples of the gateway to rtl_433
+- `src/claude_sdr/weather_sensors.py`: sensors heard, with a day of history
+- `static/weather.html`, `weather.js`: page; shares `listen.js`, `listen.css` and `waterfall.js` with Airband and FM radio
+- `tests/test_weather.py`: made-up thermometers through the whole chain

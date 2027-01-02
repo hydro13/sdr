@@ -12,7 +12,8 @@ Decoders:
     - ADSBDecoder:    1090 MHz, Mode-S pulse demodulation, pyModeS decoding
     - ReconDecoder:   Sweeps frequencies, FFT-based signal detection
     - FMDecoder:      87.5-108 MHz, FM radio sound and RDS
-    - WeatherDecoder: 433/868 MHz, OOK/ASK envelope detection
+    - WeatherDecoder: 433/868 MHz, weather sensors, through rtl_433
+    - SubGHzDecoder:  433.92 MHz, OOK pulses of remotes
     - APRSDecoder:    144.800 MHz, FM demod + Bell 202 AFSK
 """
 
@@ -20,6 +21,7 @@ from .base import BaseDecoder
 from .adsb_decoder import ADSBDecoder
 from .recon_decoder import ReconDecoder
 from .weather_decoder import WeatherDecoder
+from .subghz_decoder import SubGHzDecoder
 from .aprs_decoder import APRSDecoder
 from .fm_decoder import FMDecoder
 from .airband_decoder import AirbandDecoder
@@ -29,6 +31,7 @@ __all__ = [
     'ADSBDecoder',
     'ReconDecoder',
     'WeatherDecoder',
+    'SubGHzDecoder',
     'APRSDecoder',
     'FMDecoder',
     'AirbandDecoder',
