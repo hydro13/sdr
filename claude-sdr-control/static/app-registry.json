@@ -13,6 +13,18 @@
       "portapack_app": "adsbrx"
     },
     {
+      "id": "airband",
+      "name": "Airband",
+      "icon": "🎧",
+      "description": "Live aviation voice (AM, 118-137 MHz)",
+      "html": "airband.html",
+      "api": "/api/airband",
+      "ws": "/ws/airband",
+      "status": "production",
+      "order": 2,
+      "portapack_app": null
+    },
+    {
       "id": "aprs-rx",
       "name": "APRS-RX",
       "icon": "📡",

@@ -46,6 +46,7 @@ class BaseDecoder:
         self.batches_processed: int = 0
         self.total_samples: int = 0
         self.started_at: Optional[datetime] = None
+        self.error: Optional[str] = None      # why the gateway refused the stream
         self._decode_callback: Optional[Callable] = None
 
     def iq_from_bytes(self, raw_bytes: bytes) -> np.ndarray:
@@ -88,6 +89,7 @@ class BaseDecoder:
         self.started_at = datetime.now()
         self.batches_processed = 0
         self.total_samples = 0
+        self.error = None
 
         logger.info(f"[{self.name}] Decoder starting: {self.frequency/1e6:.3f} MHz, "
                      f"{self.sample_rate/1e6:.1f} MSPS")
@@ -123,6 +125,7 @@ class BaseDecoder:
                     # Check for errors or conflicts
                     if 'error' in (status_data.get('status'), status_data.get('type')):
                         logger.error(f"[{self.name}] Gateway error: {msg}")
+                        self.error = msg
                         self.active = False
                         return
 
@@ -169,6 +172,7 @@ class BaseDecoder:
                                 self.frequency = data.get('frequency', self.frequency)
                                 logger.info(f"[{self.name}] Frequency changed: "
                                             f"{self.frequency/1e6:.3f} MHz")
+                                self.on_frequency_changed(self.frequency)
 
                     except asyncio.TimeoutError:
                         continue
@@ -192,6 +196,9 @@ class BaseDecoder:
             logger.info(f"[{self.name}] Decoder stopped "
                         f"(batches: {self.batches_processed}, "
                         f"samples: {self.total_samples/1e6:.1f}M)")
+
+    def on_frequency_changed(self, frequency: float):
+        """Called once the gateway sends samples of a new frequency."""
 
     async def stop(self):
         """Stop the decoder."""

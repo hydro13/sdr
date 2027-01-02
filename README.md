@@ -72,10 +72,11 @@ These pages are shown with example data, not with received signals:
 
 ### Core Capabilities
 - **Live ADS-B Aircraft Tracking** -- Map with trails colored by altitude, distance and direction, range per antenna setup, flight history with replay, statistics, and alerts
+- **Airband** -- Listen to pilots and air traffic control (AM, 118-137 MHz, 25 and 8.33 kHz channels) in the browser, with a waterfall to click on, squelch and the channels of some 8,400 airports in more than 200 countries ([OurAirports](https://ourairports.com/data/), public domain)
 - **FM Radio** -- Tune and listen to FM broadcast stations (87.5-108 MHz) directly in the browser
 - **HackRF Gateway** -- Direct USB IQ streaming from HackRF One with multi-client WebSocket access
 - **Serial Gateway** -- Multi-client WebSocket access to PortaPack H2 serial console
-- **7 IQ Decoders** -- Real-time signal processing pipelines for ADS-B, RDS, Weather, SubGHz, APRS, Recon, and FM Audio
+- **8 IQ Decoders** -- Real-time signal processing pipelines for ADS-B, RDS, Weather, SubGHz, APRS, Recon, FM Audio, and Airband
 
 ### Advanced Features
 - **AI-Powered Control** -- Claude Code integration for intelligent SDR automation
@@ -275,6 +276,7 @@ HackRF One (USB) → Gateway (ws://5053) → IQ Decoder → Parser → Dashboard
 | ------ | --------- | ----------- | ------ |
 | `adsb` | 1090 MHz | Aircraft tracking via ADS-B/Mode-S | **Production** |
 | `fm-radio` | 87.5-108 MHz | FM broadcast radio with browser audio | **Development** |
+| `airband` | 118-137 MHz | Live aviation voice (AM) with browser audio | **Development** |
 | `rds` | 87.5-108 MHz | FM RDS data decoding (station names, text) | Active |
 | `recon` | Sweep | Frequency reconnaissance and signal scanning | Active |
 | `weatherstation` | 433/868 MHz | OOK/ASK weather sensor reception | Active |
@@ -342,6 +344,7 @@ sdr/
     │   ├── decoders/                  # IQ signal decoders (7 decoders)
     │   │   ├── base.py                # Base decoder (Gateway WebSocket client)
     │   │   ├── adsb_decoder.py        # 1090 MHz Mode-S demodulation
+    │   │   ├── airband_decoder.py     # Aviation voice (AM) → 48kHz PCM audio
     │   │   ├── fm_audio_decoder.py    # FM broadcast → 48kHz PCM audio
     │   │   ├── rds_decoder.py         # FM RDS subcarrier extraction
     │   │   ├── weather_decoder.py     # 433/868 MHz OOK/ASK

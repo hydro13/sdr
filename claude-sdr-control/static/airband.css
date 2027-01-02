@@ -1,0 +1,103 @@
+/* Airband page; on top of adsb-dashboard.css, which it shares with the aircraft page. */
+
+#map-area { display: flex; flex-direction: column; min-height: 0; }
+
+/* --- Receiver --- */
+
+#receiver {
+    display: flex; align-items: center; gap: 10px 16px; padding: 12px 16px;
+    background: var(--panel); border-bottom: 1px solid var(--line);
+}
+#listen { display: flex; align-items: center; justify-content: center; gap: 7px; width: 96px; height: 42px; padding: 0; font-weight: 600; }
+#listen svg { width: 16px; height: 16px; fill: currentColor; }
+#listen[aria-pressed=true] { background: var(--raised); border-color: var(--line); color: var(--text); }
+#tuner { display: flex; align-items: center; height: 42px; background: var(--raised); border: 1px solid var(--line); border-radius: 6px; }
+#tuner:focus-within { border-color: var(--accent); }
+#tuner button, #tuner input { height: 100%; background: none; border: 0; }
+#tuner button { width: 34px; padding: 0; font-size: 18px; color: var(--muted); }
+#tuner button:hover { color: var(--text); }
+#channel { width: 7.1ch; padding: 0; text-align: center; font-size: 25px; font-weight: 600; font-variant-numeric: tabular-nums; }
+#channel:focus { outline: none; }
+#tuned { flex: 1; min-width: 0; line-height: 1.4; }
+#tuned > * { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#tuned span { color: var(--muted); font-size: 12.5px; }
+#star svg { fill: none; stroke: var(--muted); stroke-width: 1.6; }
+#star:hover svg { stroke: var(--text); }
+#star[aria-pressed=true] svg { fill: #fbb315; stroke: #fbb315; }
+.labels { display: flex; justify-content: space-between; gap: 10px; margin-bottom: 3px; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.labels b { display: inline-block; min-width: 2.9em; font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
+#signal { width: 220px; }
+#sound { width: 110px; }
+#sound input { display: block; width: 100%; height: 18px; margin: 0; }
+
+/* The squelch is set on the signal meter itself: what passes the handle is heard */
+#meter { position: relative; height: 18px; }
+#track { position: absolute; inset: 5px 5px; border-radius: 4px; background: #33373d; overflow: hidden; }
+#bar { height: 100%; width: 0; background: #7c838d; }
+#bar.live { background: var(--good); }
+#squelch { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; background: none; appearance: none; -webkit-appearance: none; cursor: ew-resize; }
+#squelch::-webkit-slider-runnable-track { height: 18px; background: none; }
+#squelch::-moz-range-track { height: 18px; background: none; }
+#squelch::-webkit-slider-thumb { -webkit-appearance: none; width: 10px; height: 18px; border: 3px solid var(--panel); border-radius: 5px; background: var(--text); }
+#squelch::-moz-range-thumb { box-sizing: border-box; width: 10px; height: 18px; border: 3px solid var(--panel); border-radius: 5px; background: var(--text); }
+
+/* --- Frequencies and channels above the waterfall --- */
+
+#scale { position: relative; flex: none; height: 46px; overflow: hidden; background: var(--page); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+#scale > * { position: absolute; white-space: nowrap; translate: -50%; }
+#scale .tick { top: 5px; color: var(--muted); }
+#scale button { bottom: 0; padding: 1px 6px 4px; line-height: 15px; background: none; border: 0; border-radius: 0; color: var(--text); }
+#scale button::after { content: ''; position: absolute; left: 50%; bottom: 0; width: 1px; height: 5px; background: var(--muted); }
+#scale button.bare { width: 11px; height: 9px; padding: 0; }
+#scale button:hover { color: #84b9f3; }
+#scale button[aria-pressed=true] { z-index: 1; background: #2370cd; border-radius: 4px 4px 0 0; color: #fff; }
+#scale button[aria-pressed=true]::after { display: none; }
+
+/* --- Waterfall --- */
+
+#spectrum { position: relative; flex: 1; min-height: 0; overflow: hidden; background: #000026; }
+#waterfall { position: absolute; top: 0; left: 0; display: block; cursor: crosshair; }
+#marker { position: absolute; top: 0; bottom: 0; width: 1px; background: #84b9f380; pointer-events: none; }
+#waterfall-empty { position: absolute; inset: 35% 0 auto; width: fit-content; max-width: min(420px, 90%); margin: 0 auto; padding: 14px 18px; border-radius: 10px; background: #191b1fe0; line-height: 1.5; pointer-events: none; }
+#pointer {
+    position: absolute; z-index: 2; padding: 3px 8px; border-radius: 6px; background: #000d; pointer-events: none;
+    font-size: 12.5px; white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+#legend-bar { width: 150px; }
+#zoom { display: flex; padding-left: 12px; border-left: 1px solid var(--line); }
+#zoom button { padding: 4px 9px; color: var(--muted); }
+#zoom button:first-child { border-radius: 6px 0 0 6px; }
+#zoom button:last-child { border-radius: 0 6px 6px 0; margin-left: -1px; }
+#zoom button[aria-pressed=true] { position: relative; background: #22344a; border-color: var(--accent); color: var(--text); }
+
+#place { top: 84px; }
+
+/* --- Side panel --- */
+
+#panel header { min-height: 46px; }
+
+.row { grid-template-columns: 1fr auto; min-height: 50px; }
+.row .right { font-weight: 600; }
+.row .right.line2 { font-weight: 400; }
+.own { position: relative; }
+.own .row { padding-right: 44px; }
+.own .remove { position: absolute; right: 8px; top: 50%; translate: 0 -50%; padding: 4px 8px; background: none; border: 0; color: var(--muted); }
+.own .remove:hover { color: var(--text); }
+#channels .fine { padding: 6px 14px 16px; line-height: 1.45; }
+
+@media (max-width: 1080px) {
+    #receiver { flex-wrap: wrap; }
+    #tuned { flex: 1 1 120px; }
+    #signal { flex: 1 1 200px; width: auto; }
+}
+@media (max-width: 760px) {
+    body { grid-template-rows: 62dvh minmax(0, 1fr); }
+    #receiver { padding: 10px 12px; gap: 8px 12px; }
+    #listen { width: 86px; }
+    #tuned { order: 1; }
+    #star { order: 1; }
+    #signal, #sound { order: 2; }
+    #legend { display: flex; left: 8px; bottom: 8px; }
+    #legend > :not(#zoom) { display: none; }
+    #zoom { padding: 0; border: 0; }
+}

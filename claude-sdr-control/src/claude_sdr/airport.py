@@ -5,10 +5,15 @@ which is public domain.
 
 import csv
 import io
+import logging
 import math
+import time
 import urllib.request
+from datetime import date
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
+
+logger = logging.getLogger(__name__)
 
 KM_PER_DEGREE = 111.195
 SOURCE = 'https://davidmegginson.github.io/ourairports-data/'
@@ -37,10 +42,11 @@ class Runway:
 class Airport:
     def __init__(self, code: str, name: str, lat: float, lon: float, elevation: int,
                  pairs: Sequence[Tuple[Tuple[str, Place], Tuple[str, Place]]], kind: str = 'large_airport',
-                 iata: str = '', city: str = '', country: str = ''):
+                 iata: str = '', city: str = '', country: str = '', ident: str = ''):
         """pairs has both ends of each runway: ((name, (lat, lon)), (name, (lat, lon)))."""
         self.code, self.name, self.lat, self.lon, self.elevation = code, name, lat, lon, elevation
         self.pairs, self.kind, self.iata, self.city, self.country = list(pairs), kind, iata, city, country
+        self.ident = ident or code       # its name in the files of OurAirports
         self._east = KM_PER_DEGREE * math.cos(math.radians(lat))
         self.runways = [Runway(start[0], self.to_km(*start[1]), self.to_km(*end[1]))
                         for pair in self.pairs for start, end in (pair, pair[::-1])]
@@ -81,10 +87,22 @@ class AirportList:
         self._fetch = fetch
         self._airports: Optional[Dict[str, Airport]] = None
 
-    def _read(self, name: str) -> csv.DictReader:
+    def updated(self, name: str) -> date:
+        """Day on which a file was downloaded."""
+        return date.fromtimestamp((self.folder / name).stat().st_mtime)
+
+    def read(self, name: str, max_age_days: Optional[float] = None) -> csv.DictReader:
+        """Rows of a file; downloads it when it is missing or too old."""
         path = self.folder / name
+        data = None
         if not path.exists():
             data = self._fetch(SOURCE + name)
+        elif max_age_days is not None and time.time() - path.stat().st_mtime > max_age_days * 86400:
+            try:
+                data = self._fetch(SOURCE + name)
+            except OSError as e:
+                logger.warning(f'Keeping the old {name}: {e}')
+        if data is not None:
             self.folder.mkdir(parents=True, exist_ok=True)
             part = path.with_suffix('.part')
             part.write_bytes(data)
@@ -95,7 +113,7 @@ class AirportList:
         if self._airports is not None:
             return self._airports
         pairs: Dict[str, list] = {}
-        for row in self._read('runways.csv'):
+        for row in self.read('runways.csv'):
             try:
                 ends = [(row[f'{end}_ident'].strip(), (round(float(row[f'{end}_latitude_deg']), 5),
                                                        round(float(row[f'{end}_longitude_deg']), 5))) for end in ('le', 'he')]
@@ -104,13 +122,13 @@ class AirportList:
             if row['closed'] != '1' and ends[0][0] and ends[1][0] and ends[0][1] != ends[1][1]:
                 pairs.setdefault(row['airport_ident'], []).append(tuple(ends))
         airports = {}
-        for row in self._read('airports.csv'):
+        for row in self.read('airports.csv'):
             if row['type'] in TYPES and row['ident'] in pairs:
                 code = row['icao_code'] or row['ident']
                 airports[code] = Airport(
                     code, row['name'], round(float(row['latitude_deg']), 5), round(float(row['longitude_deg']), 5),
                     round(float(row['elevation_ft'] or 0)), pairs[row['ident']], row['type'],
-                    row['iata_code'], row['municipality'], row['iso_country'])
+                    row['iata_code'], row['municipality'], row['iso_country'], row['ident'])
         airports[BRUSSELS.code] = BRUSSELS
         self._airports = airports
         return airports

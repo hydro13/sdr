@@ -14,6 +14,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 import asyncio
+import base64
 import json
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -48,6 +49,7 @@ from src.claude_sdr.parsers.recon import ReconParser
 from src.claude_sdr.adsb_api import create_adsb_router
 from src.claude_sdr.adsb_history import ADSBHistory, emergency_text
 from src.claude_sdr.aircraft_lights import create_lights_router, keep_up_to_date
+from src.claude_sdr.airband_channels import create_airband_router
 from src.claude_sdr.airport import AirportList
 from src.claude_sdr.airport_archive import AirportArchive
 from src.claude_sdr.airport_routes import NetworkRecorder, create_routes_router
@@ -57,9 +59,10 @@ from src.claude_sdr.network_aircraft import NetworkAircraft, create_network_rout
 from src.claude_sdr.aircraft_registry import AircraftRegistry
 from src.claude_sdr.decoders import (
     ADSBDecoder, ReconDecoder, RDSDecoder,
-    WeatherDecoder, APRSDecoder, FMAudioDecoder
+    WeatherDecoder, APRSDecoder, FMAudioDecoder, AirbandDecoder
 )
 from src.claude_sdr.decoders.adsb_decoder import receiver_position_from_env
+from src.claude_sdr.decoders.airband_decoder import channel_to_hz
 from src.claude_sdr.database import (
     init_database,
     get_db,
@@ -227,6 +230,12 @@ gateway_url: str = "ws://localhost:5053"  # SDR Gateway WebSocket URL
 fm_audio_decoder: Optional[FMAudioDecoder] = None
 fm_audio_task: Optional[asyncio.Task] = None
 connected_fm_audio_websockets: List[WebSocket] = []  # Browser clients receiving audio
+
+# Airband state (live aviation voice)
+airband_decoder: Optional[AirbandDecoder] = None
+airband_listeners: Dict[WebSocket, asyncio.Queue] = {}  # Audio waiting for each browser
+airband_squelch_db: float = 10.0
+AIRBAND_QUEUE_BLOCKS = 10  # 0.1 s each; a browser that falls behind misses the oldest
 
 # Looking Glass state (Phase 5.1 - Spectrum Analyzer)
 lookingglass_active: bool = False  # Is Looking Glass actively capturing?
@@ -522,6 +531,7 @@ async def _stop_gateway_decoder():
             'subghz': subghz_decoder,
             'aprs': aprs_decoder,
             'recon': recon_decoder,
+            'airband': airband_decoder,
         }
         dec = decoder_instances.get(active_decoder)
         if dec:
@@ -1139,6 +1149,7 @@ async def startup_event():
     app.include_router(create_routes_router(adsb_history.session_factory, airports, AirportArchive(
         adsb_history.session_factory, airports, Path(archive) if archive else None)))
     data = Path(__file__).parent / 'data'
+    app.include_router(create_airband_router(airports))
     app.include_router(create_night_router(airports, Weather(data / 'weather'), data / 'videos'))
     app.include_router(create_lights_router(aircraft_registry))
     global lights_task
@@ -1247,6 +1258,33 @@ async def websocket_lookingglass_endpoint(websocket: WebSocket):
 async def websocket_fm_audio_endpoint(websocket: WebSocket):
     """WebSocket endpoint for FM radio audio streaming (binary PCM)."""
     await websocket_fm_audio(websocket)
+
+@app.websocket("/ws/airband")
+async def websocket_airband(websocket: WebSocket):
+    """Aviation voice: sound as binary PCM (int16, 48 kHz, mono), status as JSON."""
+    await websocket.accept()
+    queue = asyncio.Queue(maxsize=AIRBAND_QUEUE_BLOCKS)
+    airband_listeners[websocket] = queue
+
+    async def send():
+        while True:
+            pcm, status = await queue.get()
+            if pcm:
+                await websocket.send_bytes(pcm)
+            await websocket.send_text(json.dumps(status))
+
+    sender = asyncio.create_task(send())
+    try:
+        await websocket.send_text(json.dumps(airband_status()))
+        while True:
+            await websocket.receive_text()      # raises when the browser leaves
+    except WebSocketDisconnect:
+        pass
+    finally:
+        airband_listeners.pop(websocket, None)
+        sender.cancel()
+        await asyncio.gather(sender, return_exceptions=True)
+
 
 @app.websocket("/ws/{app_id}")
 async def websocket_app(websocket: WebSocket, app_id: str):
@@ -1479,6 +1517,72 @@ async def fm_radio_stop():
 
     fm_audio_task = None
     logger.info("[FM Radio] Stopped")
+
+
+def airband_status() -> dict:
+    """What the airband page shows."""
+    playing = active_decoder == 'airband' and airband_decoder.active
+    return {
+        'type': 'airband_status',
+        'playing': playing,
+        'channel_mhz': airband_decoder.channel_mhz if airband_decoder else None,
+        'snr_db': round(airband_decoder.snr_db, 1) if playing else None,
+        'squelch_db': airband_squelch_db,
+        'squelch_open': playing and airband_decoder.squelch_open,
+        'error': airband_decoder.error if airband_decoder else None,
+    }
+
+
+def airband_broadcast(pcm: Optional[bytes]):
+    """Queue sound and status for every browser, without waiting for any of them."""
+    status = airband_status()
+    if pcm and airband_decoder:
+        status['spectrum'] = {
+            'center_hz': airband_decoder.frequency,
+            'bin_hz': airband_decoder.default_sample_rate / airband_decoder.FFT_SIZE,
+            'levels': base64.b64encode(airband_decoder.spectrum).decode(),
+        }
+    for queue in airband_listeners.values():
+        if queue.full():
+            queue.get_nowait()
+        queue.put_nowait((pcm, status))
+
+
+async def airband_tune(channel_mhz: float):
+    """Listen to an airband channel, instead of whatever uses the HackRF now."""
+    global airband_decoder, active_decoder, active_decoder_task, data_source_mode, replay_mode
+
+    async with decoder_lock:
+        if active_decoder == 'airband' and airband_decoder.active and airband_decoder.gateway_ws:
+            await airband_decoder.change_channel(channel_mhz)
+            return
+
+        if active_decoder == 'fm_audio':
+            await fm_radio_stop()
+            await asyncio.sleep(1.5)        # the HackRF needs time to stop
+        elif active_decoder:
+            other = active_decoder != 'airband'
+            await _stop_gateway_decoder()
+            if other:
+                await asyncio.sleep(1.5)
+
+        decoder = AirbandDecoder(channel_mhz)
+        decoder.squelch_db = airband_squelch_db
+
+        async def on_audio(pcm: bytes):
+            airband_broadcast(pcm)
+
+        decoder.set_audio_callback(on_audio)
+
+        async def run():
+            await decoder.run(gateway_url)
+            airband_broadcast(None)         # tell the browsers that it ended
+
+        data_source_mode = 'gateway'
+        replay_mode = False
+        airband_decoder = decoder
+        active_decoder = 'airband'
+        active_decoder_task = asyncio.create_task(run())
 
 
 async def lookingglass_capture_loop():
@@ -1857,6 +1961,7 @@ async def get_data_source_mode():
         'subghz': subghz_decoder,
         'aprs': aprs_decoder,
         'recon': recon_decoder,
+        'airband': airband_decoder,
     }
     if active_decoder and decoder_instances.get(active_decoder):
         decoder_status = decoder_instances[active_decoder].get_status()
@@ -1956,6 +2061,54 @@ async def api_fm_volume(level: float):
         fm_audio_decoder.volume = max(0.0, min(1.0, level))
         return {'status': 'ok', 'volume': fm_audio_decoder.volume}
     return {'status': 'error', 'message': 'FM radio not active'}
+
+
+# ── Airband API ──────────────────────────────────────────────────
+
+@app.post("/api/airband/tune/{channel_mhz}")
+async def api_airband_tune(channel_mhz: float):
+    """Listen to an airband channel (118.000-136.990 MHz, 25 and 8.33 kHz names)."""
+    try:
+        channel_to_hz(channel_mhz)
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={'status': 'error', 'message': str(e)})
+    try:
+        async with websockets.connect(gateway_url, open_timeout=2):
+            pass
+    except Exception:
+        return JSONResponse(status_code=503, content={
+            'status': 'error', 'message': 'The SDR gateway is not running'})
+    await airband_tune(channel_mhz)
+    return {'status': 'ok', 'channel_mhz': channel_mhz}
+
+
+@app.post("/api/airband/stop")
+async def api_airband_stop():
+    """Stop listening; leaves other decoders alone."""
+    async with decoder_lock:
+        if active_decoder == 'airband':
+            await _stop_gateway_decoder()
+    airband_broadcast(None)
+    return {'status': 'ok'}
+
+
+@app.get("/api/airband/status")
+async def api_airband_status():
+    """Channel, signal strength and squelch."""
+    return airband_status()
+
+
+@app.post("/api/airband/squelch/{level_db}")
+async def api_airband_squelch(level_db: float):
+    """Set how far a signal must be above the noise to be heard (0 = always open)."""
+    global airband_squelch_db
+    if not 0 <= level_db <= 40:
+        return JSONResponse(status_code=400, content={
+            'status': 'error', 'message': 'The squelch must be 0 - 40 dB'})
+    airband_squelch_db = level_db
+    if airband_decoder:
+        airband_decoder.squelch_db = level_db
+    return {'status': 'ok', 'squelch_db': level_db}
 
 
 @app.post("/api/replay/download_log")
