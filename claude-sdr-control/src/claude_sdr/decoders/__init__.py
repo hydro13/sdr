@@ -11,7 +11,7 @@ Architecture:
 Decoders:
     - ADSBDecoder:    1090 MHz, Mode-S pulse demodulation, pyModeS decoding
     - ReconDecoder:   Sweeps frequencies, FFT-based signal detection
-    - RDSDecoder:     FM band, FM demod + 57 kHz RDS subcarrier extraction
+    - FMDecoder:      87.5-108 MHz, FM radio sound and RDS
     - WeatherDecoder: 433/868 MHz, OOK/ASK envelope detection
     - APRSDecoder:    144.800 MHz, FM demod + Bell 202 AFSK
 """
@@ -19,19 +19,17 @@ Decoders:
 from .base import BaseDecoder
 from .adsb_decoder import ADSBDecoder
 from .recon_decoder import ReconDecoder
-from .rds_decoder import RDSDecoder
 from .weather_decoder import WeatherDecoder
 from .aprs_decoder import APRSDecoder
-from .fm_audio_decoder import FMAudioDecoder
+from .fm_decoder import FMDecoder
 from .airband_decoder import AirbandDecoder
 
 __all__ = [
     'BaseDecoder',
     'ADSBDecoder',
     'ReconDecoder',
-    'RDSDecoder',
     'WeatherDecoder',
     'APRSDecoder',
-    'FMAudioDecoder',
+    'FMDecoder',
     'AirbandDecoder',
 ]

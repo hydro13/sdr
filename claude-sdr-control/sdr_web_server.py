@@ -8,7 +8,7 @@ Integrates with PortaPack H2 controller
 """
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Body, Request, status, Depends, HTTPException
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -42,7 +42,6 @@ from spectrum_analyzer import SpectrumAnalyzer
 from src.claude_sdr.controllers.portapack import PortaPackController
 from src.claude_sdr.parsers.adsb import ADSBParser
 from src.claude_sdr.parsers.aprs import APRSParser
-from src.claude_sdr.parsers.rds import RDSParser
 from src.claude_sdr.parsers.weatherstation import WeatherStationParser
 from src.claude_sdr.parsers.subghz import SubGHzParser
 from src.claude_sdr.parsers.recon import ReconParser
@@ -58,11 +57,13 @@ from src.claude_sdr.beast_output import BeastOutput
 from src.claude_sdr.network_aircraft import NetworkAircraft, create_network_router
 from src.claude_sdr.aircraft_registry import AircraftRegistry
 from src.claude_sdr.decoders import (
-    ADSBDecoder, ReconDecoder, RDSDecoder,
-    WeatherDecoder, APRSDecoder, FMAudioDecoder, AirbandDecoder
+    ADSBDecoder, ReconDecoder,
+    WeatherDecoder, APRSDecoder, AirbandDecoder, FMDecoder
 )
 from src.claude_sdr.decoders.adsb_decoder import receiver_position_from_env
 from src.claude_sdr.decoders.airband_decoder import channel_to_hz
+from src.claude_sdr.decoders.fm_decoder import check_station
+from src.claude_sdr.rds import PROGRAM_TYPES
 from src.claude_sdr.database import (
     init_database,
     get_db,
@@ -180,7 +181,6 @@ parser: ADSBParser = None  # ADS-B parser
 aprs_parser: APRSParser = None  # APRS parser
 connected_websockets: List[WebSocket] = []  # ADS-B WebSocket clients
 connected_aprs_websockets: List[WebSocket] = []  # APRS WebSocket clients
-connected_rds_websockets: List[WebSocket] = []  # RDS WebSocket clients
 connected_weatherstation_websockets: List[WebSocket] = []  # WeatherStation WebSocket clients
 connected_subghz_websockets: List[WebSocket] = []  # SubGHz WebSocket clients
 connected_recon_websockets: List[WebSocket] = []  # Recon WebSocket clients
@@ -188,7 +188,6 @@ connected_gateway_websockets: List[WebSocket] = []  # Gateway WebSocket clients 
 connected_lookingglass_websockets: List[WebSocket] = []  # Looking Glass WebSocket clients (Phase 5.1)
 
 # New module parsers
-rds_parser: Optional[RDSParser] = None
 weatherstation_parser: Optional[WeatherStationParser] = None
 subghz_parser: Optional[SubGHzParser] = None
 recon_parser: Optional[ReconParser] = None
@@ -217,7 +216,6 @@ active_portapack_app: Optional[str] = None
 
 # Gateway decoder instances (IQ → decoded data → existing parsers)
 adsb_decoder: Optional[ADSBDecoder] = None
-rds_decoder: Optional[RDSDecoder] = None
 weather_decoder: Optional[WeatherDecoder] = None
 subghz_decoder: Optional[WeatherDecoder] = None  # Reuses WeatherDecoder in subghz mode
 aprs_decoder: Optional[APRSDecoder] = None
@@ -226,16 +224,17 @@ active_decoder: Optional[str] = None  # Which decoder is currently running
 active_decoder_task: Optional[asyncio.Task] = None  # Background task for active decoder
 gateway_url: str = "ws://localhost:5053"  # SDR Gateway WebSocket URL
 
-# FM Audio state (live FM radio playback)
-fm_audio_decoder: Optional[FMAudioDecoder] = None
-fm_audio_task: Optional[asyncio.Task] = None
-connected_fm_audio_websockets: List[WebSocket] = []  # Browser clients receiving audio
+# FM radio state (live sound and RDS)
+fm_decoder: Optional[FMDecoder] = None
+fm_listeners: Dict[WebSocket, asyncio.Queue] = {}  # Audio waiting for each browser
+fm_scan_task: Optional[asyncio.Task] = None
+fm_stations: Dict[float, dict] = {}  # Found since the start: MHz -> name, type and strength
 
 # Airband state (live aviation voice)
 airband_decoder: Optional[AirbandDecoder] = None
 airband_listeners: Dict[WebSocket, asyncio.Queue] = {}  # Audio waiting for each browser
 airband_squelch_db: float = 10.0
-AIRBAND_QUEUE_BLOCKS = 10  # 0.1 s each; a browser that falls behind misses the oldest
+LISTENER_QUEUE_BLOCKS = 10  # 0.1 s each; a browser that falls behind misses the oldest
 
 # Looking Glass state (Phase 5.1 - Spectrum Analyzer)
 lookingglass_active: bool = False  # Is Looking Glass actively capturing?
@@ -452,7 +451,7 @@ async def stop_gateway_decoder():
 
 async def _start_gateway_decoder(decoder_name: str):
     global active_decoder, active_decoder_task
-    global adsb_decoder, rds_decoder, weather_decoder, subghz_decoder, aprs_decoder, recon_decoder
+    global adsb_decoder, weather_decoder, subghz_decoder, aprs_decoder, recon_decoder
 
     # Stop any running decoder first and wait for Gateway to fully release HackRF
     if active_decoder:
@@ -466,7 +465,6 @@ async def _start_gateway_decoder(decoder_name: str):
     # Map decoder name to decoder instance and parser
     decoder_map = {
         'adsb': ('adsb', ADSBDecoder, parser, 'parse_line'),
-        'rds': ('rds', RDSDecoder, rds_parser, 'parse_line'),
         'weather': ('weather', WeatherDecoder, weatherstation_parser, 'parse_line'),
         'subghz': ('subghz', WeatherDecoder, subghz_parser, 'parse_line'),
         'aprs': ('aprs', APRSDecoder, aprs_parser, 'parse_packet'),
@@ -501,8 +499,6 @@ async def _start_gateway_decoder(decoder_name: str):
     # Store decoder reference
     if decoder_name == 'adsb':
         adsb_decoder = dec
-    elif decoder_name == 'rds':
-        rds_decoder = dec
     elif decoder_name == 'weather':
         weather_decoder = dec
     elif decoder_name == 'subghz':
@@ -522,16 +518,17 @@ async def _start_gateway_decoder(decoder_name: str):
 async def _stop_gateway_decoder():
     global active_decoder, active_decoder_task
 
+    await fm_cancel_scan()
     if active_decoder_task and not active_decoder_task.done():
         # Get the decoder instance and stop it
         decoder_instances = {
             'adsb': adsb_decoder,
-            'rds': rds_decoder,
             'weather': weather_decoder,
             'subghz': subghz_decoder,
             'aprs': aprs_decoder,
             'recon': recon_decoder,
             'airband': airband_decoder,
+            'fm': fm_decoder,
         }
         dec = decoder_instances.get(active_decoder)
         if dec:
@@ -748,51 +745,6 @@ async def aprs_update_loop():
             logger.error(f"[ERROR] APRS update loop: {e}")
 
         # Update based on configured interval
-        await asyncio.sleep(update_interval if data_source_mode in ('replay', 'gateway') else live_update_interval)
-
-# ========== RDS Update Loop ==========
-async def rds_update_loop():
-    """Background task to update RDS station data and broadcast to clients"""
-    global rds_parser
-
-    while True:
-        try:
-            if connected_rds_websockets:
-                log_data = ""
-
-                if data_source_mode == 'replay':
-                    local_log = Path(__file__).parent / "logs" / "RDS" / "RDS.TXT"
-                    if local_log.exists():
-                        rds_parser.clear()
-                        log_data = local_log.read_text(encoding='utf-8', errors='ignore')
-                elif data_source_mode == 'serial' and portapack and portapack.connected and active_portapack_app in ('fmradio', 'rdstx'):
-                    log_data = await asyncio.to_thread(safe_serial_read, portapack.read_rds_log)
-                elif data_source_mode == 'gateway' and active_decoder == 'rds':
-                    log_data = None  # Parser fed by rds_decoder
-
-                if log_data is not None and log_data:
-                    for line in log_data.split('\n'):
-                        rds_parser.parse_line(line.strip())
-
-                stations_list = rds_parser.get_stations_list(sort_by='frequency')
-
-                data = {
-                    'timestamp': datetime.now().isoformat(),
-                    'station_count': len(stations_list),
-                    'stations': [st.to_dict() for st in stations_list]
-                }
-
-                message = json.dumps(data)
-                for ws in connected_rds_websockets[:]:
-                    try:
-                        await ws.send_text(message)
-                    except:
-                        if ws in connected_rds_websockets:
-                            connected_rds_websockets.remove(ws)
-
-        except Exception as e:
-            logger.error(f"[ERROR] RDS update loop: {e}")
-
         await asyncio.sleep(update_interval if data_source_mode in ('replay', 'gateway') else live_update_interval)
 
 # ========== WeatherStation Update Loop ==========
@@ -1170,23 +1122,21 @@ async def startup_event():
     logger.info("[OK] APRS parser initialized")
 
     # Initialize new module parsers
-    global rds_parser, weatherstation_parser, subghz_parser, recon_parser
-    rds_parser = RDSParser()
+    global weatherstation_parser, subghz_parser, recon_parser
     weatherstation_parser = WeatherStationParser()
     subghz_parser = SubGHzParser()
     recon_parser = ReconParser()
-    logger.info("[OK] New module parsers initialized (RDS, WeatherStation, SubGHz, Recon)")
+    logger.info("[OK] New module parsers initialized (WeatherStation, SubGHz, Recon)")
 
     # Start background update loops
     asyncio.create_task(aircraft_update_loop())
     asyncio.create_task(adsb_history_loop())
     asyncio.create_task(aprs_update_loop())
-    asyncio.create_task(rds_update_loop())
     asyncio.create_task(weatherstation_update_loop())
     asyncio.create_task(subghz_update_loop())
     asyncio.create_task(recon_update_loop())
     asyncio.create_task(gateway_update_loop())
-    logger.info("[OK] Background update loops started (ADS-B + APRS + RDS + Weather + SubGHz + Recon + Gateway)")
+    logger.info("[OK] Background update loops started (ADS-B + APRS + Weather + SubGHz + Recon + Gateway)")
 
     # Start cache cleanup loop
     asyncio.create_task(cache_cleanup_loop())
@@ -1197,7 +1147,6 @@ async def shutdown_event():
     """Cleanup on shutdown"""
     # Stop any running Gateway decoder
     await stop_gateway_decoder()
-    await fm_radio_stop()
     logger.info("[OK] Gateway decoders stopped")
     await beast_output.stop()
     if adsb_history:
@@ -1227,11 +1176,10 @@ async def get_root():
         </html>
         """
 
-@app.get("/radio", response_class=HTMLResponse)
+@app.get("/radio")
 async def get_fm_radio():
-    """Serve FM Radio player page."""
-    radio_html = Path(__file__).parent / "static" / "fm-radio.html"
-    return HTMLResponse(content=radio_html.read_text())
+    """Short address of the FM radio page."""
+    return RedirectResponse('/dashboard/fm')
 
 @app.get("/dashboard", response_class=HTMLResponse)
 async def get_dashboard_root():
@@ -1254,36 +1202,42 @@ async def websocket_lookingglass_endpoint(websocket: WebSocket):
     """WebSocket endpoint for Looking Glass (Spectrum Analyzer) - Phase 5.1"""
     await websocket_lookingglass(websocket)
 
-@app.websocket("/ws/fm_audio")
-async def websocket_fm_audio_endpoint(websocket: WebSocket):
-    """WebSocket endpoint for FM radio audio streaming (binary PCM)."""
-    await websocket_fm_audio(websocket)
-
-@app.websocket("/ws/airband")
-async def websocket_airband(websocket: WebSocket):
-    """Aviation voice: sound as binary PCM (int16, 48 kHz, mono), status as JSON."""
+async def serve_listener(websocket: WebSocket, listeners: dict, status):
+    """Sound as binary PCM (int16, 48 kHz, mono) and status as JSON, until the browser leaves."""
     await websocket.accept()
-    queue = asyncio.Queue(maxsize=AIRBAND_QUEUE_BLOCKS)
-    airband_listeners[websocket] = queue
+    queue = asyncio.Queue(maxsize=LISTENER_QUEUE_BLOCKS)
+    listeners[websocket] = queue
 
     async def send():
         while True:
-            pcm, status = await queue.get()
+            pcm, message = await queue.get()
             if pcm:
                 await websocket.send_bytes(pcm)
-            await websocket.send_text(json.dumps(status))
+            await websocket.send_text(json.dumps(message))
 
     sender = asyncio.create_task(send())
     try:
-        await websocket.send_text(json.dumps(airband_status()))
+        await websocket.send_text(json.dumps(status()))
         while True:
             await websocket.receive_text()      # raises when the browser leaves
     except WebSocketDisconnect:
         pass
     finally:
-        airband_listeners.pop(websocket, None)
+        listeners.pop(websocket, None)
         sender.cancel()
         await asyncio.gather(sender, return_exceptions=True)
+
+
+@app.websocket("/ws/airband")
+async def websocket_airband(websocket: WebSocket):
+    """Aviation voice."""
+    await serve_listener(websocket, airband_listeners, airband_status)
+
+
+@app.websocket("/ws/fm")
+async def websocket_fm(websocket: WebSocket):
+    """FM radio with RDS."""
+    await serve_listener(websocket, fm_listeners, fm_status)
 
 
 @app.websocket("/ws/{app_id}")
@@ -1293,8 +1247,6 @@ async def websocket_app(websocket: WebSocket, app_id: str):
         await websocket_adsb(websocket)
     elif app_id == "aprs":
         await websocket_aprs(websocket)
-    elif app_id == "rds":
-        await websocket_rds(websocket)
     elif app_id == "weatherstation":
         await websocket_weatherstation(websocket)
     elif app_id == "subghz":
@@ -1303,8 +1255,6 @@ async def websocket_app(websocket: WebSocket, app_id: str):
         await websocket_recon(websocket)
     elif app_id == "gateway":
         await websocket_gateway(websocket)
-    elif app_id == "fm_audio":
-        await websocket_fm_audio(websocket)
     else:
         await websocket.accept()
         await websocket.send_text(json.dumps({
@@ -1342,20 +1292,6 @@ async def websocket_aprs(websocket: WebSocket):
         if websocket in connected_aprs_websockets:
             connected_aprs_websockets.remove(websocket)
         logger.info(f"[OK] WebSocket disconnected (APRS). Total clients: {len(connected_aprs_websockets)}")
-
-async def websocket_rds(websocket: WebSocket):
-    """WebSocket handler for RDS FM Radio app"""
-    await websocket.accept()
-    connected_rds_websockets.append(websocket)
-    logger.info(f"[OK] WebSocket connected (RDS). Total clients: {len(connected_rds_websockets)}")
-
-    try:
-        while True:
-            await websocket.receive_text()
-    except WebSocketDisconnect:
-        if websocket in connected_rds_websockets:
-            connected_rds_websockets.remove(websocket)
-        logger.info(f"[OK] WebSocket disconnected (RDS). Total clients: {len(connected_rds_websockets)}")
 
 async def websocket_weatherstation(websocket: WebSocket):
     """WebSocket handler for WeatherStation app"""
@@ -1399,124 +1335,109 @@ async def websocket_recon(websocket: WebSocket):
             connected_recon_websockets.remove(websocket)
         logger.info(f"[OK] WebSocket disconnected (Recon). Total clients: {len(connected_recon_websockets)}")
 
-async def websocket_fm_audio(websocket: WebSocket):
-    """WebSocket handler for FM radio audio streaming (binary PCM to browser)."""
-    await websocket.accept()
-    connected_fm_audio_websockets.append(websocket)
-    logger.info(f"[FM Radio] Audio WebSocket connected (total: {len(connected_fm_audio_websockets)})")
-
-    # Send initial status
-    await websocket.send_text(json.dumps({
-        'type': 'fm_status',
-        'playing': fm_audio_decoder is not None and fm_audio_decoder.active,
-        'frequency_mhz': fm_audio_decoder.current_frequency_mhz if fm_audio_decoder else 100.0,
-        'audio_rate': fm_audio_decoder.AUDIO_RATE if fm_audio_decoder else 48000,
-    }))
-
-    try:
-        while True:
-            # Receive commands from browser (tune, volume, stop)
-            data = await websocket.receive_text()
-            msg = json.loads(data)
-            action = msg.get('action')
-
-            if action == 'tune':
-                freq_mhz = float(msg.get('frequency_mhz', 100.0))
-                await fm_radio_tune(freq_mhz)
-                await websocket.send_text(json.dumps({
-                    'type': 'fm_status',
-                    'playing': True,
-                    'frequency_mhz': freq_mhz,
-                }))
-
-            elif action == 'stop':
-                await fm_radio_stop()
-                await websocket.send_text(json.dumps({
-                    'type': 'fm_status',
-                    'playing': False,
-                }))
-
-            elif action == 'volume':
-                vol = float(msg.get('volume', 0.7))
-                if fm_audio_decoder:
-                    fm_audio_decoder.volume = max(0.0, min(1.0, vol))
-
-    except WebSocketDisconnect:
-        if websocket in connected_fm_audio_websockets:
-            connected_fm_audio_websockets.remove(websocket)
-        logger.info(f"[FM Radio] Audio WebSocket disconnected (total: {len(connected_fm_audio_websockets)})")
-    except Exception as e:
-        logger.error(f"[FM Radio] WebSocket error: {type(e).__name__}: {e}")
-        if websocket in connected_fm_audio_websockets:
-            connected_fm_audio_websockets.remove(websocket)
+def queue_for_listeners(listeners: dict, pcm: Optional[bytes], status: dict, decoder):
+    """Queue sound and status for every browser, without waiting for any of them."""
+    if pcm is not None and decoder:
+        status['spectrum'] = {
+            'center_hz': decoder.frequency,
+            'bin_hz': decoder.default_sample_rate / decoder.FFT_SIZE,
+            'levels': base64.b64encode(decoder.spectrum).decode(),
+        }
+    for queue in listeners.values():
+        if queue.full():
+            queue.get_nowait()
+        queue.put_nowait((pcm, status))
 
 
-async def fm_radio_tune(freq_mhz: float):
-    """Start or retune FM radio to a frequency."""
-    global fm_audio_decoder, fm_audio_task, active_decoder, active_decoder_task, data_source_mode
+async def start_listening(name: str, decoder, broadcast):
+    """
+    Run a decoder with sound instead of whatever uses the HackRF now; needs decoder_lock.
+    broadcast(pcm) is called for every block, and with None when it ends.
+    """
+    global active_decoder, active_decoder_task, data_source_mode, replay_mode
+    if active_decoder:
+        other = active_decoder != name
+        await _stop_gateway_decoder()
+        if other:
+            await asyncio.sleep(1.5)            # the HackRF needs time to stop
 
-    # If FM decoder is already running, just change frequency (no stop/restart!)
-    if fm_audio_decoder and fm_audio_decoder.active and active_decoder == 'fm_audio':
-        fm_audio_decoder.current_frequency_mhz = freq_mhz
-        await fm_audio_decoder.change_frequency(freq_mhz * 1e6)
-        logger.info(f"[FM Radio] Retuned to {freq_mhz:.1f} MHz (live change)")
-        return
+    async def on_audio(pcm: bytes):
+        broadcast(pcm)
 
-    # Stop any running non-FM decoder (FM radio takes over HackRF)
-    if active_decoder and active_decoder != 'fm_audio':
-        await stop_gateway_decoder()
-        await asyncio.sleep(1.5)
+    decoder.set_audio_callback(on_audio)
 
-    # Stop existing FM audio if it's in a bad state
-    await fm_radio_stop()
+    async def run():
+        await decoder.run(gateway_url)
+        broadcast(None)                         # tell the browsers that it ended
 
-    # Create new FM audio decoder
-    fm_audio_decoder = FMAudioDecoder()
-    fm_audio_decoder.set_frequency_mhz(freq_mhz)
-
-    # Audio callback: broadcast PCM to all connected browser clients
-    async def audio_broadcast(pcm_bytes: bytes):
-        dead = []
-        for ws in connected_fm_audio_websockets:
-            try:
-                await ws.send_bytes(pcm_bytes)
-            except Exception:
-                dead.append(ws)
-        for ws in dead:
-            if ws in connected_fm_audio_websockets:
-                connected_fm_audio_websockets.remove(ws)
-
-    fm_audio_decoder.set_audio_callback(audio_broadcast)
-
-    # Switch to gateway mode
     data_source_mode = 'gateway'
-    active_decoder = 'fm_audio'
-
-    # Start decoder
-    fm_audio_task = asyncio.create_task(fm_audio_decoder.run(gateway_url))
-    logger.info(f"[FM Radio] Started on {freq_mhz:.1f} MHz")
+    replay_mode = False
+    active_decoder = name
+    active_decoder_task = asyncio.create_task(run())
 
 
-async def fm_radio_stop():
-    """Stop FM radio playback."""
-    global fm_audio_decoder, fm_audio_task, active_decoder
+async def gateway_problem() -> Optional[JSONResponse]:
+    """The answer for a page when the gateway cannot be reached, else None."""
+    try:
+        async with websockets.connect(gateway_url, open_timeout=2):
+            return None
+    except Exception:
+        return JSONResponse(status_code=503, content={
+            'status': 'error', 'message': 'The SDR gateway is not running'})
 
-    if fm_audio_decoder and fm_audio_decoder.active:
-        await fm_audio_decoder.stop()
-        await asyncio.sleep(0.5)
 
-    if fm_audio_task and not fm_audio_task.done():
-        fm_audio_task.cancel()
-        try:
-            await asyncio.wait_for(fm_audio_task, timeout=3.0)
-        except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
-            pass
+def fm_status() -> dict:
+    """What the FM radio page shows."""
+    playing = active_decoder == 'fm' and fm_decoder.active
+    return {
+        'type': 'fm_status',
+        'playing': playing,
+        'station_mhz': fm_decoder.station_mhz if fm_decoder else None,
+        'snr_db': round(fm_decoder.snr_db, 1) if playing else None,
+        'rds': fm_decoder.rds.to_dict() if playing else None,
+        'rds_quality': round(fm_decoder.rds_quality, 2) if playing else None,
+        'scan': fm_decoder.scan_progress if playing else None,
+        'stations': sorted(fm_stations.values(), key=lambda station: station['mhz']),
+        'error': fm_decoder.error if fm_decoder else None,
+    }
 
-    if active_decoder == 'fm_audio':
-        active_decoder = None
 
-    fm_audio_task = None
-    logger.info("[FM Radio] Stopped")
+def fm_broadcast(pcm: Optional[bytes]):
+    if pcm is not None and fm_decoder and fm_decoder.scan_progress is None and fm_decoder.rds.name:
+        fm_remember(fm_decoder.station_mhz, fm_decoder.snr_db, fm_decoder.rds)
+    queue_for_listeners(fm_listeners, pcm, fm_status(), fm_decoder)
+
+
+def fm_remember(mhz: float, snr_db: float, rds):
+    """Keep a station for the list; what is known already stays when RDS says nothing."""
+    known = fm_stations.get(mhz, {})
+    fm_stations[mhz] = {
+        'mhz': mhz,
+        'snr_db': round(snr_db),
+        'name': rds.name or known.get('name', ''),
+        'program_type': PROGRAM_TYPES[rds.program_type] or known.get('program_type', ''),
+    }
+
+
+async def fm_cancel_scan():
+    global fm_scan_task
+    task, fm_scan_task = fm_scan_task, None
+    if task and not task.done():
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def fm_tune(station_mhz: float):
+    """Listen to an FM station, instead of whatever uses the HackRF now."""
+    global fm_decoder
+    async with decoder_lock:
+        await fm_cancel_scan()
+        if active_decoder == 'fm' and fm_decoder.active and fm_decoder.gateway_ws:
+            await fm_decoder.change_station(station_mhz)
+            return
+        decoder = FMDecoder(station_mhz)
+        await start_listening('fm', decoder, fm_broadcast)
+        fm_decoder = decoder
 
 
 def airband_status() -> dict:
@@ -1535,54 +1456,22 @@ def airband_status() -> dict:
 
 def airband_broadcast(pcm: Optional[bytes]):
     """Queue sound and status for every browser, without waiting for any of them."""
-    status = airband_status()
-    if pcm and airband_decoder:
-        status['spectrum'] = {
-            'center_hz': airband_decoder.frequency,
-            'bin_hz': airband_decoder.default_sample_rate / airband_decoder.FFT_SIZE,
-            'levels': base64.b64encode(airband_decoder.spectrum).decode(),
-        }
-    for queue in airband_listeners.values():
-        if queue.full():
-            queue.get_nowait()
-        queue.put_nowait((pcm, status))
+    queue_for_listeners(airband_listeners, pcm, airband_status(), airband_decoder)
 
 
 async def airband_tune(channel_mhz: float):
     """Listen to an airband channel, instead of whatever uses the HackRF now."""
-    global airband_decoder, active_decoder, active_decoder_task, data_source_mode, replay_mode
+    global airband_decoder
 
     async with decoder_lock:
         if active_decoder == 'airband' and airband_decoder.active and airband_decoder.gateway_ws:
             await airband_decoder.change_channel(channel_mhz)
             return
 
-        if active_decoder == 'fm_audio':
-            await fm_radio_stop()
-            await asyncio.sleep(1.5)        # the HackRF needs time to stop
-        elif active_decoder:
-            other = active_decoder != 'airband'
-            await _stop_gateway_decoder()
-            if other:
-                await asyncio.sleep(1.5)
-
         decoder = AirbandDecoder(channel_mhz)
         decoder.squelch_db = airband_squelch_db
-
-        async def on_audio(pcm: bytes):
-            airband_broadcast(pcm)
-
-        decoder.set_audio_callback(on_audio)
-
-        async def run():
-            await decoder.run(gateway_url)
-            airband_broadcast(None)         # tell the browsers that it ended
-
-        data_source_mode = 'gateway'
-        replay_mode = False
+        await start_listening('airband', decoder, airband_broadcast)
         airband_decoder = decoder
-        active_decoder = 'airband'
-        active_decoder_task = asyncio.create_task(run())
 
 
 async def lookingglass_capture_loop():
@@ -1956,12 +1845,12 @@ async def get_data_source_mode():
     decoder_status = None
     decoder_instances = {
         'adsb': adsb_decoder,
-        'rds': rds_decoder,
         'weather': weather_decoder,
         'subghz': subghz_decoder,
         'aprs': aprs_decoder,
         'recon': recon_decoder,
         'airband': airband_decoder,
+        'fm': fm_decoder,
     }
     if active_decoder and decoder_instances.get(active_decoder):
         decoder_status = decoder_instances[active_decoder].get_status()
@@ -1972,7 +1861,7 @@ async def get_data_source_mode():
         'active_decoder': active_decoder,
         'decoder_status': decoder_status,
         'gateway_url': gateway_url,
-        'available_decoders': ['adsb', 'rds', 'weather', 'subghz', 'aprs', 'recon']
+        'available_decoders': ['adsb', 'weather', 'subghz', 'aprs', 'recon']
     }
 
 
@@ -1984,11 +1873,11 @@ async def api_start_decoder(decoder_name: str):
     Automatically switches to gateway mode.
     Only ONE decoder can run at a time (HackRF is single-channel).
 
-    decoder_name: adsb, rds, weather, subghz, aprs, recon
+    decoder_name: adsb, weather, subghz, aprs, recon
     """
     global data_source_mode, replay_mode
 
-    valid_decoders = ['adsb', 'rds', 'weather', 'subghz', 'aprs', 'recon']
+    valid_decoders = ['adsb', 'weather', 'subghz', 'aprs', 'recon']
     if decoder_name not in valid_decoders:
         return {'status': 'error', 'message': f'Unknown decoder: {decoder_name}. Available: {valid_decoders}'}
 
@@ -2023,44 +1912,48 @@ async def api_stop_decoder():
 
 # ── FM Radio API ─────────────────────────────────────────────────
 
-@app.post("/api/fm/tune/{freq_mhz}")
-async def api_fm_tune(freq_mhz: float):
-    """Tune FM radio to a frequency (87.5-108.0 MHz). Starts playback."""
-    if freq_mhz < 87.5 or freq_mhz > 108.0:
-        return {'status': 'error', 'message': f'Frequency {freq_mhz} MHz out of FM band (87.5-108.0)'}
+@app.post("/api/fm/tune/{station_mhz}")
+async def api_fm_tune(station_mhz: float):
+    """Listen to an FM station (87.5-108.0 MHz)."""
+    try:
+        station_mhz = check_station(station_mhz)
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={'status': 'error', 'message': str(e)})
+    problem = await gateway_problem()
+    if problem:
+        return problem
+    await fm_tune(station_mhz)
+    return {'status': 'ok', 'station_mhz': station_mhz}
 
-    await fm_radio_tune(freq_mhz)
-    return {
-        'status': 'ok',
-        'frequency_mhz': freq_mhz,
-        'message': f'FM Radio tuned to {freq_mhz:.1f} MHz',
-        'audio_ws': '/ws/fm_audio',
-    }
 
 @app.post("/api/fm/stop")
 async def api_fm_stop():
-    """Stop FM radio playback."""
-    await fm_radio_stop()
-    return {'status': 'ok', 'message': 'FM Radio stopped'}
+    """Stop listening; leaves other decoders alone."""
+    async with decoder_lock:
+        if active_decoder == 'fm':
+            await _stop_gateway_decoder()
+    fm_broadcast(None)
+    return {'status': 'ok'}
+
+
+@app.post("/api/fm/scan")
+async def api_fm_scan():
+    """Look for stations and their names; the page must be listening."""
+    global fm_scan_task
+    async with decoder_lock:
+        if active_decoder != 'fm' or not fm_decoder.gateway_ws:
+            return JSONResponse(status_code=409, content={
+                'status': 'error', 'message': 'Listen to a station first'})
+        await fm_cancel_scan()
+        fm_stations.clear()
+        fm_scan_task = asyncio.create_task(fm_decoder.scan(fm_remember))
+    return {'status': 'ok'}
+
 
 @app.get("/api/fm/status")
 async def api_fm_status():
-    """Get FM radio status."""
-    return {
-        'playing': fm_audio_decoder is not None and fm_audio_decoder.active if fm_audio_decoder else False,
-        'frequency_mhz': fm_audio_decoder.current_frequency_mhz if fm_audio_decoder else None,
-        'volume': fm_audio_decoder.volume if fm_audio_decoder else 0.7,
-        'audio_clients': len(connected_fm_audio_websockets),
-        'audio_ws': '/ws/fm_audio',
-    }
-
-@app.post("/api/fm/volume/{level}")
-async def api_fm_volume(level: float):
-    """Set FM radio volume (0.0 - 1.0)."""
-    if fm_audio_decoder:
-        fm_audio_decoder.volume = max(0.0, min(1.0, level))
-        return {'status': 'ok', 'volume': fm_audio_decoder.volume}
-    return {'status': 'error', 'message': 'FM radio not active'}
+    """Station, signal strength, RDS and the stations found."""
+    return fm_status()
 
 
 # ── Airband API ──────────────────────────────────────────────────
@@ -2072,12 +1965,9 @@ async def api_airband_tune(channel_mhz: float):
         channel_to_hz(channel_mhz)
     except ValueError as e:
         return JSONResponse(status_code=400, content={'status': 'error', 'message': str(e)})
-    try:
-        async with websockets.connect(gateway_url, open_timeout=2):
-            pass
-    except Exception:
-        return JSONResponse(status_code=503, content={
-            'status': 'error', 'message': 'The SDR gateway is not running'})
+    problem = await gateway_problem()
+    if problem:
+        return problem
     await airband_tune(channel_mhz)
     return {'status': 'ok', 'channel_mhz': channel_mhz}
 
@@ -3504,15 +3394,7 @@ async def init_looking_glass_settings(db: Session = Depends(get_db)):
         )
 
 
-# ========== RDS API Endpoints ==========
-
-def _ensure_rds_data():
-    """Load RDS data from log if parser is empty (on-demand for REST API)"""
-    if rds_parser and len(rds_parser.stations) == 0 and replay_mode:
-        local_log = Path(__file__).parent / "logs" / "RDS" / "RDS.TXT"
-        if local_log.exists():
-            for line in local_log.read_text(encoding='utf-8', errors='ignore').split('\n'):
-                rds_parser.parse_line(line.strip())
+# ========== Recorded Data for the APIs ==========
 
 def _ensure_weather_data():
     """Load weather data from log if parser is empty"""
@@ -3537,35 +3419,6 @@ def _ensure_recon_data():
         if local_log.exists():
             for line in local_log.read_text(encoding='utf-8', errors='ignore').split('\n'):
                 recon_parser.parse_line(line.strip())
-
-@app.get("/api/v1/rds/stations")
-async def get_rds_stations():
-    """Get all discovered RDS FM stations"""
-    if not rds_parser:
-        return JSONResponse(content={'status': 'error', 'message': 'RDS parser not initialized'}, status_code=503)
-
-    _ensure_rds_data()
-    stations = rds_parser.get_stations_list(sort_by='frequency')
-    return {
-        'status': 'ok',
-        'station_count': len(stations),
-        'stations': [st.to_dict() for st in stations],
-        'timestamp': datetime.now().isoformat()
-    }
-
-@app.get("/api/v1/rds/station/{frequency}")
-async def get_rds_station(frequency: float):
-    """Get details for a specific RDS station by frequency"""
-    if not rds_parser:
-        return JSONResponse(content={'status': 'error', 'message': 'RDS parser not initialized'}, status_code=503)
-
-    _ensure_rds_data()
-    freq_key = f"{frequency:.1f}"
-    station = rds_parser.stations.get(freq_key)
-    if not station:
-        return JSONResponse(content={'status': 'error', 'message': f'Station at {frequency} MHz not found'}, status_code=404)
-
-    return {'status': 'ok', 'station': station.to_dict()}
 
 # ========== WeatherStation API Endpoints ==========
 
@@ -4754,7 +4607,7 @@ async def update_gateway_apps(data: dict = Body(...), db: Session = Depends(get_
 
     Request body:
     {
-        "enabled_apps": ["adsb", "aprs-rx", "rds"]
+        "enabled_apps": ["adsb", "aprs-rx", "fm"]
     }
 
     Returns:

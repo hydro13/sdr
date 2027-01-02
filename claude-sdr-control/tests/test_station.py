@@ -72,7 +72,7 @@ def test_other_choices_are_left_alone():
     server = Server()
     reception = station_with(server)
     server.run(reception, 60)
-    for source, decoder in (('replay', None), ('gateway', 'fm_audio'), ('gateway', None)):
+    for source, decoder in (('replay', None), ('gateway', 'fm'), ('gateway', None)):
         server.source, server.decoder, server.receiving = source, decoder, False
         server.run(reception, 600)
         assert server.starts == 1

@@ -1,4 +1,4 @@
-/* Airband page; on top of adsb-dashboard.css, which it shares with the aircraft page. */
+/* Airband and FM radio pages; on top of adsb-dashboard.css, which they share with the aircraft page. */
 
 #map-area { display: flex; flex-direction: column; min-height: 0; }
 
@@ -40,6 +40,19 @@
 #squelch::-moz-range-track { height: 18px; background: none; }
 #squelch::-webkit-slider-thumb { -webkit-appearance: none; width: 10px; height: 18px; border: 3px solid var(--panel); border-radius: 5px; background: var(--text); }
 #squelch::-moz-range-thumb { box-sizing: border-box; width: 10px; height: 18px; border: 3px solid var(--panel); border-radius: 5px; background: var(--text); }
+
+/* --- FM radio --- */
+
+.fm #channel { width: 5.6ch; }
+.fm #signal { width: 130px; }
+.fm #radio-text { flex: none; min-height: 38px; padding: 9px 16px; background: var(--panel); border-bottom: 1px solid var(--line); line-height: 1.4; }
+.fm #scan { width: 100%; }
+#scan-progress { height: 3px; background: none; }
+#scan-progress div { height: 100%; width: 0; background: var(--accent); }
+#facts { display: grid; grid-template-columns: auto 1fr; gap: 10px 16px; margin: 0; padding: 14px; line-height: 1.45; }
+#facts dt { color: var(--muted); }
+#facts dd { margin: 0; }
+#facts button { margin: 0 5px 5px 0; padding: 3px 8px; font-variant-numeric: tabular-nums; }
 
 /* --- Frequencies and channels above the waterfall --- */
 
