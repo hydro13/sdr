@@ -23,6 +23,7 @@ from .rds_decoder import RDSDecoder
 from .weather_decoder import WeatherDecoder
 from .aprs_decoder import APRSDecoder
 from .fm_audio_decoder import FMAudioDecoder
+from .airband_decoder import AirbandDecoder
 
 __all__ = [
     'BaseDecoder',
@@ -32,4 +33,5 @@ __all__ = [
     'WeatherDecoder',
     'APRSDecoder',
     'FMAudioDecoder',
+    'AirbandDecoder',
 ]
