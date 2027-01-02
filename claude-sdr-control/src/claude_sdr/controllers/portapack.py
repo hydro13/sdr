@@ -478,11 +478,6 @@ class PortaPackController:
 
         Example:
             >>> log_data = controller.read_aprs_log(tail_bytes=5000)
-            >>> # Parse with APRSParser
-            >>> from claude_sdr.parsers.aprs import APRSParser
-            >>> parser = APRSParser()
-            >>> for line in log_data.split('\\n'):
-            >>>     parser.parse_packet(line)
         """
         file_path = "LOGS/APRS/APRS.TXT"
 

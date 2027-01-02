@@ -1,4 +1,4 @@
-// Waterfall of the airband, FM radio, weather and SubGHz pages: everything the HackRF receives around the
+// Waterfall of the airband, FM radio, weather, SubGHz and APRS pages: everything the HackRF receives around the
 // channel. See PAGE in those pages.
 'use strict';
 

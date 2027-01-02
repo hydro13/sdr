@@ -1,6 +1,6 @@
 // Shared by the pages that let you listen to one channel (airband and FM radio): sound
 // from the server, tuning and state. The page defines PAGE and the variable `channel`.
-// Without PAGE.volumeKey there is no sound (weather station and SubGHz).
+// Without PAGE.volumeKey there is no sound (weather station, SubGHz and APRS).
 'use strict';
 
 const AUDIO_RATE = 48000;
