@@ -6,17 +6,53 @@
 
 > **28-year dream realized**: AI-powered aircraft tracking and radio decoding with PortaPack H2 + HackRF One
 
-![Dashboard Home](screenshots/screenshot-home.png)
+![Two hours of flights at Brussels Airport as a photo at night, with star trails](screenshots/night-brussels.jpg)
+
+*Two hours of real flights at Brussels Airport on 29 December 2026, drawn by this app as a photo with a long exposure. Flights, stars and land are real; the lamps are simulated, and the clouds of that night are left out.*
 
 ## Overview
 
-Claude SDR Control is an advanced software-defined radio system that combines PortaPack H2/HackRF One hardware with AI-driven automation. The system provides real-time aircraft tracking, FM radio playback, signal reconnaissance, and a modular architecture supporting 12 radio applications -- all controllable through a web dashboard.
+Claude SDR Control is an advanced software-defined radio system that combines PortaPack H2/HackRF One hardware with AI-driven automation. The system provides real-time aircraft tracking, FM radio playback, signal reconnaissance, and a modular architecture for more radio applications -- all controllable through a web dashboard.
 
 ## Screenshots
 
-| Dashboard | ADS-B Tracking | Gateway |
-|-----------|---------------|---------|
-| ![Home](screenshots/screenshot-home.png) | ![ADS-B](screenshots/screenshot-adsb.png) | ![Gateway](screenshots/screenshot-gateway.png) |
+### Night photos and time-lapses
+
+Flights that really took place, as a camera on a tripod would see them: with the stars, land and town lights of that place and night. [How it works](#routes-around-brussels-airport)
+
+![Time-lapse of the flights at Brussels Airport in the evening](screenshots/night-timelapse.webp)
+
+| At the end of the runway, with the lamps of each aircraft | Salt Lake City, just before sunrise |
+|-----------------------------------------------------------|-------------------------------------|
+| ![Departures seen from beside the runway](screenshots/night-close.jpg) | ![Flights at Salt Lake City with mountains behind](screenshots/night-world.jpg) |
+
+Choose the place, the moment, the lens and what is in the picture, and save it as a photo up to 8K or a video up to 4K:
+
+![The page for night photos with its settings](screenshots/night-photo.jpg)
+
+### Aircraft
+
+![Live map with aircraft around Brussels](screenshots/adsb-live.jpg)
+
+The antenna position in these pictures is an example: Brussels Airport.
+
+| Flight history with the track flown | Statistics |
+|-------------------------------------|------------|
+| ![A stored flight on the map](screenshots/adsb-history.jpg) | ![Statistics of the received aircraft](screenshots/adsb-statistics.jpg) |
+
+**Routes in 3D.** All flights of one day to and from Brussels Airport, arrivals in blue and departures in orange:
+
+![Routes around Brussels Airport](screenshots/routes-brussels.jpg)
+
+| The same day from the side, by height | Any other airport, here Amsterdam by runway |
+|---------------------------------------|---------------------------------------------|
+| ![Routes by height](screenshots/routes-height.jpg) | ![Routes around Amsterdam Airport Schiphol](screenshots/routes-world.jpg) |
+
+### Other radio apps
+
+![Home page with all apps](screenshots/home.jpg)
+
+These pages are shown with example data, not with received signals:
 
 | RDS Decoder | Weather Station | Recon Scanner |
 |-------------|-----------------|---------------|
@@ -43,13 +79,13 @@ Claude SDR Control is an advanced software-defined radio system that combines Po
 
 ### Advanced Features
 - **AI-Powered Control** -- Claude Code integration for intelligent SDR automation
-- **Flight Track Replay** -- Animated playback with speed control (1x/5x/10x)
+- **Flight Track Replay** -- Animated playback with speed control (10x to 120x)
 - **Airport Routes in 3D** -- Arrivals, departures and holding patterns around Brussels Airport as lines of light that grow brighter with use, per day or period, seen from any side
 - **Night Photos and Time-lapses** -- The same flights as a long exposure at night, with the real stars, moon, land and weather of that moment, saved as a picture up to 8K or a video up to 4K
 - **WebSocket Broadcasting** -- Data updates every 2 seconds; live aircraft up to 10 times per second
 - **Web Audio Streaming** -- 48 kHz PCM audio over WebSocket for browser playback
 - **Per-App Dashboards** -- Dedicated web UIs for each radio application
-- **Three Data Source Modes** -- Replay (local cache), Serial (PortaPack), Gateway (HackRF direct)
+- **Three Data Source Modes** -- Replay (stored log), Serial (PortaPack), Gateway (HackRF direct)
 
 ## Hardware Requirements
 
@@ -113,7 +149,7 @@ python sdr_web_server.py
 ```
 Open **http://localhost:5051** in your browser.
 
-**Note:** The system starts in REPLAY mode by default, using cached data. No hardware required for initial testing!
+**Note:** The system starts in REPLAY mode, which reads stored logs from `claude-sdr-control/logs/`. Those logs are not in this repository, so the pages are empty until you choose a live source or put a log there, such as `ADSB.TXT` from a PortaPack.
 
 ### 6. Optional: Start HackRF Gateway (for direct IQ streaming)
 ```bash
@@ -241,7 +277,7 @@ HackRF One (USB) → Gateway (ws://5053) → IQ Decoder → Parser → Dashboard
 | `recon` | Sweep | Frequency reconnaissance and signal scanning | Active |
 | `weatherstation` | 433/868 MHz | OOK/ASK weather sensor reception | Active |
 | `subghz` | 300-928 MHz | Sub-GHz protocol decoding | Active |
-| `aprs-rx` | 144.800 MHz | APRS packet reception (Bell 202 AFSK) | Active |
+| `aprs-rx` | 144.800 MHz | APRS packet reception (Bell 202 AFSK) | PortaPack only; the HackRF decoder does not work yet |
 | `looking-glass` | Configurable | Spectrum analysis and visualization | Development |
 | `aprs-tx` | 144.800 MHz | APRS packet transmission | Planning |
 | `siggen` | Configurable | Programmable signal generation | Planning |
@@ -271,7 +307,6 @@ SDR_RECEIVER_LON=
 ```
 sdr/
 ├── README.md                          # This file
-├── CLAUDE.md                          # AI assistant instructions
 ├── LICENSE                            # MIT License
 ├── screenshots/                       # Dashboard screenshots
 │
@@ -340,13 +375,13 @@ sdr/
         ├── rds/
         ├── recon/
         ├── weatherstation/
-        └── ...                        # 12 app directories
+        └── ...
 ```
 
 ## Current Status
 
 ### Production Ready
-- **ADS-B Aircraft Tracking** — Fully functional with real-time updates and replay capability
+- **ADS-B Aircraft Tracking** — Live map, history, statistics, routes in 3D and night photos, received directly with a HackRF
 - **Web Dashboard** — Complete FastAPI-based web interface with WebSocket support
 - **HackRF Gateway** — Stable IQ streaming from HackRF One hardware
 - **Serial Gateway** — Reliable PortaPack H2 serial console access
@@ -356,7 +391,7 @@ sdr/
 - **RDS Decoder** — FM RDS data extraction (working, needs UI improvements)
 - **Recon Scanner** — Frequency reconnaissance and signal detection
 - **Weather Station** — OOK/ASK weather sensor decoding
-- **APRS-RX** — Amateur radio packet reception
+- **APRS-RX** — Amateur radio packet reception (through the PortaPack; the HackRF decoder does not decode packets yet)
 - **SubGHz** — Sub-GHz protocol decoding
 
 ### Experimental/Planning
@@ -366,9 +401,9 @@ sdr/
 - **Signal Generator** — Programmable RF signal generation
 
 ### Platforms Tested
-- ✅ **macOS** (primary development platform)
+- ✅ **Windows** (aircraft reception with a HackRF runs on it, also unattended)
+- ✅ **macOS**
 - ✅ **Linux** (Ubuntu, Debian tested)
-- 🔄 **Windows** (functional, occasional serial port issues)
 
 ## Contributing
 
@@ -394,7 +429,7 @@ See our [Contributing Guide](CONTRIBUTING.md) for detailed information on:
 - Hardware requirements (or how to develop without hardware!)
 - Pull request process
 
-**Note:** You don't need SDR hardware to contribute! The REPLAY mode allows full development using cached data.
+**Note:** You don't need SDR hardware to contribute! The REPLAY mode works with stored logs, and the tests make their own signals (`python -m pytest tests` in `claude-sdr-control`).
 
 ## Roadmap
 
