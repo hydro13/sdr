@@ -1,5 +1,6 @@
 // Shared by the pages that let you listen to one channel (airband and FM radio): sound
 // from the server, tuning and state. The page defines PAGE and the variable `channel`.
+// Without PAGE.volumeKey there is no sound (weather station).
 'use strict';
 
 const AUDIO_RATE = 48000;
@@ -67,11 +68,13 @@ function expectSamples() {
 
 function start() {
     listening = true;
-    audio = new AudioContext({ sampleRate: AUDIO_RATE });
-    gain = audio.createGain();
-    gain.connect(audio.destination);
-    playAt = 0;
-    setVolume();
+    if (PAGE.volumeKey) {
+        audio = new AudioContext({ sampleRate: AUDIO_RATE });
+        gain = audio.createGain();
+        gain.connect(audio.destination);
+        playAt = 0;
+        setVolume();
+    }
     showListening();
     tune();
 }
@@ -142,9 +145,11 @@ for (const tab of document.querySelectorAll('#tabs button')) {
 /** Called by the page once it is ready. */
 function startPage() {
     $('listen').onclick = () => listening ? stop() : start();
-    $('volume').oninput = setVolume;
-    $('volume').value = localStorage.getItem(PAGE.volumeKey) || 80;
-    setVolume();
+    if (PAGE.volumeKey) {
+        $('volume').oninput = setVolume;
+        $('volume').value = localStorage.getItem(PAGE.volumeKey) || 80;
+        setVolume();
+    }
     showListening();
     connect();
 }

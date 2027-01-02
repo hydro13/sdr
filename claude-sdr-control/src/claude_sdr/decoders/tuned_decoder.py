@@ -47,6 +47,7 @@ class TunedDecoder(BaseDecoder):
     MIN_OFFSET, MAX_OFFSET = 50_000, 800_000    # Hz within which no retuning is needed
     SPECTRUM_HALF_WIDTH = 850_000   # Hz; the HackRF filters out what is further away
     FFT_SIZE = 2048
+    SPECTRUM_PARTS = 1              # the strongest of so many parts of a block counts
 
     def __init__(self):
         super().__init__()
@@ -98,11 +99,14 @@ class TunedDecoder(BaseDecoder):
         5 steps per dB, starting 5 dB below the noise.
         """
         size = self.FFT_SIZE
-        blocks = iq[:len(iq) // size * size].reshape(-1, size)
-        if not len(blocks):
+        count = len(iq) // size // self.SPECTRUM_PARTS * self.SPECTRUM_PARTS
+        if not count:
             return b''
+        blocks = iq[:count * size].reshape(-1, size)
         blocks = (blocks - iq.mean()) * np.hanning(size).astype(np.float32)
-        power = np.fft.fftshift(np.mean(np.abs(np.fft.fft(blocks, axis=1)) ** 2, axis=0))
+        power = np.abs(np.fft.fft(blocks, axis=1)) ** 2
+        power = power.reshape(self.SPECTRUM_PARTS, -1, size).mean(axis=1).max(axis=0)
+        power = np.fft.fftshift(power)
         middle = size // 2
         power[middle - 2:middle + 3] = (power[middle - 3] + power[middle + 3]) / 2   # DC spike
         half = int(self.SPECTRUM_HALF_WIDTH / self.default_sample_rate * size)

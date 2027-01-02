@@ -1,4 +1,4 @@
-// Waterfall of the airband and FM radio pages: everything the HackRF receives around the
+// Waterfall of the airband, FM radio and weather pages: everything the HackRF receives around the
 // channel. See PAGE in those pages.
 'use strict';
 
@@ -8,7 +8,7 @@ const ROW_HEIGHT = 2;                               // pixels
 const view = $('waterfall');
 const draw = view.getContext('2d', { alpha: false });
 let rows = [];                                      // newest first
-let near = false;
+let near = !$('near');                              // without a choice of width: always near
 
 // Dark blue for noise, through orange, to white for 35 dB and more
 const COLORS = Array.from({ length: 256 }, (_, level) => {
@@ -130,7 +130,7 @@ view.onclick = event => {
     const ch = channelAtMouse(event);
     if (ch) select(ch);
 };
-for (const button of [$('wide'), $('near')]) {
+for (const button of document.querySelectorAll('#zoom button')) {
     button.onclick = () => {
         near = button.id === 'near';
         $('wide').setAttribute('aria-pressed', !near);

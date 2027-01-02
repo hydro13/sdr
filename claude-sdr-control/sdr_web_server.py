@@ -42,7 +42,7 @@ from spectrum_analyzer import SpectrumAnalyzer
 from src.claude_sdr.controllers.portapack import PortaPackController
 from src.claude_sdr.parsers.adsb import ADSBParser
 from src.claude_sdr.parsers.aprs import APRSParser
-from src.claude_sdr.parsers.weatherstation import WeatherStationParser
+from src.claude_sdr.weather_sensors import WeatherSensors
 from src.claude_sdr.parsers.subghz import SubGHzParser
 from src.claude_sdr.parsers.recon import ReconParser
 from src.claude_sdr.adsb_api import create_adsb_router
@@ -58,11 +58,12 @@ from src.claude_sdr.network_aircraft import NetworkAircraft, create_network_rout
 from src.claude_sdr.aircraft_registry import AircraftRegistry
 from src.claude_sdr.decoders import (
     ADSBDecoder, ReconDecoder,
-    WeatherDecoder, APRSDecoder, AirbandDecoder, FMDecoder
+    WeatherDecoder, SubGHzDecoder, APRSDecoder, AirbandDecoder, FMDecoder
 )
 from src.claude_sdr.decoders.adsb_decoder import receiver_position_from_env
 from src.claude_sdr.decoders.airband_decoder import channel_to_hz
 from src.claude_sdr.decoders.fm_decoder import check_station
+from src.claude_sdr.decoders.weather_decoder import BANDS as WEATHER_BANDS, rtl_433_path
 from src.claude_sdr.rds import PROGRAM_TYPES
 from src.claude_sdr.database import (
     init_database,
@@ -181,14 +182,12 @@ parser: ADSBParser = None  # ADS-B parser
 aprs_parser: APRSParser = None  # APRS parser
 connected_websockets: List[WebSocket] = []  # ADS-B WebSocket clients
 connected_aprs_websockets: List[WebSocket] = []  # APRS WebSocket clients
-connected_weatherstation_websockets: List[WebSocket] = []  # WeatherStation WebSocket clients
 connected_subghz_websockets: List[WebSocket] = []  # SubGHz WebSocket clients
 connected_recon_websockets: List[WebSocket] = []  # Recon WebSocket clients
 connected_gateway_websockets: List[WebSocket] = []  # Gateway WebSocket clients (Phase 5.1)
 connected_lookingglass_websockets: List[WebSocket] = []  # Looking Glass WebSocket clients (Phase 5.1)
 
 # New module parsers
-weatherstation_parser: Optional[WeatherStationParser] = None
 subghz_parser: Optional[SubGHzParser] = None
 recon_parser: Optional[ReconParser] = None
 replay_mode: bool = True  # Toggle between LIVE and REPLAY mode (default: REPLAY to prevent blocking)
@@ -216,8 +215,7 @@ active_portapack_app: Optional[str] = None
 
 # Gateway decoder instances (IQ → decoded data → existing parsers)
 adsb_decoder: Optional[ADSBDecoder] = None
-weather_decoder: Optional[WeatherDecoder] = None
-subghz_decoder: Optional[WeatherDecoder] = None  # Reuses WeatherDecoder in subghz mode
+subghz_decoder: Optional[SubGHzDecoder] = None
 aprs_decoder: Optional[APRSDecoder] = None
 recon_decoder: Optional[ReconDecoder] = None
 active_decoder: Optional[str] = None  # Which decoder is currently running
@@ -229,6 +227,9 @@ fm_decoder: Optional[FMDecoder] = None
 fm_listeners: Dict[WebSocket, asyncio.Queue] = {}  # Audio waiting for each browser
 fm_scan_task: Optional[asyncio.Task] = None
 fm_stations: Dict[float, dict] = {}  # Found since the start: MHz -> name, type and strength
+weather_decoder: Optional[WeatherDecoder] = None
+weather_listeners: Dict[WebSocket, asyncio.Queue] = {}
+weather_sensors = WeatherSensors()  # Heard since the start
 
 # Airband state (live aviation voice)
 airband_decoder: Optional[AirbandDecoder] = None
@@ -451,7 +452,7 @@ async def stop_gateway_decoder():
 
 async def _start_gateway_decoder(decoder_name: str):
     global active_decoder, active_decoder_task
-    global adsb_decoder, weather_decoder, subghz_decoder, aprs_decoder, recon_decoder
+    global adsb_decoder, subghz_decoder, aprs_decoder, recon_decoder
 
     # Stop any running decoder first and wait for Gateway to fully release HackRF
     if active_decoder:
@@ -465,8 +466,7 @@ async def _start_gateway_decoder(decoder_name: str):
     # Map decoder name to decoder instance and parser
     decoder_map = {
         'adsb': ('adsb', ADSBDecoder, parser, 'parse_line'),
-        'weather': ('weather', WeatherDecoder, weatherstation_parser, 'parse_line'),
-        'subghz': ('subghz', WeatherDecoder, subghz_parser, 'parse_line'),
+        'subghz': ('subghz', SubGHzDecoder, subghz_parser, 'parse_line'),
         'aprs': ('aprs', APRSDecoder, aprs_parser, 'parse_packet'),
         'recon': ('recon', ReconDecoder, recon_parser, 'parse_line'),
     }
@@ -479,10 +479,6 @@ async def _start_gateway_decoder(decoder_name: str):
 
     # Create decoder instance
     dec = decoder_class()
-
-    # Special config for subghz mode
-    if decoder_name == 'subghz':
-        dec.set_mode('subghz')
 
     # Create callback that feeds decoded lines into existing parser
     async def on_decoded(lines):
@@ -499,8 +495,6 @@ async def _start_gateway_decoder(decoder_name: str):
     # Store decoder reference
     if decoder_name == 'adsb':
         adsb_decoder = dec
-    elif decoder_name == 'weather':
-        weather_decoder = dec
     elif decoder_name == 'subghz':
         subghz_decoder = dec
     elif decoder_name == 'aprs':
@@ -745,57 +739,6 @@ async def aprs_update_loop():
             logger.error(f"[ERROR] APRS update loop: {e}")
 
         # Update based on configured interval
-        await asyncio.sleep(update_interval if data_source_mode in ('replay', 'gateway') else live_update_interval)
-
-# ========== WeatherStation Update Loop ==========
-async def weatherstation_update_loop():
-    """Background task to update weather sensor data and broadcast to clients"""
-    global weatherstation_parser
-
-    while True:
-        try:
-            if connected_weatherstation_websockets:
-                log_data = ""
-
-                if data_source_mode == 'replay':
-                    local_log = Path(__file__).parent / "logs" / "WEATHER" / "WEATHER.TXT"
-                    if local_log.exists():
-                        weatherstation_parser.clear()
-                        log_data = local_log.read_text(encoding='utf-8', errors='ignore')
-                elif data_source_mode == 'serial' and portapack and portapack.connected and active_portapack_app == 'weather':
-                    log_data = await asyncio.to_thread(safe_serial_read, portapack.read_weatherstation_log)
-                elif data_source_mode == 'gateway' and active_decoder == 'weather':
-                    log_data = None  # Parser fed by weather_decoder
-
-                if log_data is not None and log_data:
-                    for line in log_data.split('\n'):
-                        weatherstation_parser.parse_line(line.strip())
-
-                sensors_list = weatherstation_parser.get_sensors_list(sort_by='last_seen')
-
-                # Build history data per sensor
-                history_data = {}
-                for sensor in sensors_list:
-                    history_data[sensor.sensor_id] = sensor.get_history_data()
-
-                data = {
-                    'timestamp': datetime.now().isoformat(),
-                    'sensor_count': len(sensors_list),
-                    'sensors': [s.to_dict() for s in sensors_list],
-                    'history': history_data
-                }
-
-                message = json.dumps(data)
-                for ws in connected_weatherstation_websockets[:]:
-                    try:
-                        await ws.send_text(message)
-                    except:
-                        if ws in connected_weatherstation_websockets:
-                            connected_weatherstation_websockets.remove(ws)
-
-        except Exception as e:
-            logger.error(f"[ERROR] WeatherStation update loop: {e}")
-
         await asyncio.sleep(update_interval if data_source_mode in ('replay', 'gateway') else live_update_interval)
 
 # ========== SubGHz Update Loop ==========
@@ -1122,17 +1065,15 @@ async def startup_event():
     logger.info("[OK] APRS parser initialized")
 
     # Initialize new module parsers
-    global weatherstation_parser, subghz_parser, recon_parser
-    weatherstation_parser = WeatherStationParser()
+    global subghz_parser, recon_parser
     subghz_parser = SubGHzParser()
     recon_parser = ReconParser()
-    logger.info("[OK] New module parsers initialized (WeatherStation, SubGHz, Recon)")
+    logger.info("[OK] New module parsers initialized (SubGHz, Recon)")
 
     # Start background update loops
     asyncio.create_task(aircraft_update_loop())
     asyncio.create_task(adsb_history_loop())
     asyncio.create_task(aprs_update_loop())
-    asyncio.create_task(weatherstation_update_loop())
     asyncio.create_task(subghz_update_loop())
     asyncio.create_task(recon_update_loop())
     asyncio.create_task(gateway_update_loop())
@@ -1240,6 +1181,12 @@ async def websocket_fm(websocket: WebSocket):
     await serve_listener(websocket, fm_listeners, fm_status)
 
 
+@app.websocket("/ws/weather")
+async def websocket_weather(websocket: WebSocket):
+    """Weather sensors."""
+    await serve_listener(websocket, weather_listeners, weather_status)
+
+
 @app.websocket("/ws/{app_id}")
 async def websocket_app(websocket: WebSocket, app_id: str):
     """WebSocket endpoint routing per app"""
@@ -1247,8 +1194,6 @@ async def websocket_app(websocket: WebSocket, app_id: str):
         await websocket_adsb(websocket)
     elif app_id == "aprs":
         await websocket_aprs(websocket)
-    elif app_id == "weatherstation":
-        await websocket_weatherstation(websocket)
     elif app_id == "subghz":
         await websocket_subghz(websocket)
     elif app_id == "recon":
@@ -1292,20 +1237,6 @@ async def websocket_aprs(websocket: WebSocket):
         if websocket in connected_aprs_websockets:
             connected_aprs_websockets.remove(websocket)
         logger.info(f"[OK] WebSocket disconnected (APRS). Total clients: {len(connected_aprs_websockets)}")
-
-async def websocket_weatherstation(websocket: WebSocket):
-    """WebSocket handler for WeatherStation app"""
-    await websocket.accept()
-    connected_weatherstation_websockets.append(websocket)
-    logger.info(f"[OK] WebSocket connected (WeatherStation). Total clients: {len(connected_weatherstation_websockets)}")
-
-    try:
-        while True:
-            await websocket.receive_text()
-    except WebSocketDisconnect:
-        if websocket in connected_weatherstation_websockets:
-            connected_weatherstation_websockets.remove(websocket)
-        logger.info(f"[OK] WebSocket disconnected (WeatherStation). Total clients: {len(connected_weatherstation_websockets)}")
 
 async def websocket_subghz(websocket: WebSocket):
     """WebSocket handler for SubGHz app"""
@@ -1438,6 +1369,38 @@ async def fm_tune(station_mhz: float):
         decoder = FMDecoder(station_mhz)
         await start_listening('fm', decoder, fm_broadcast)
         fm_decoder = decoder
+
+
+def weather_status() -> dict:
+    """What the weather page shows."""
+    return {
+        'type': 'weather_status',
+        'playing': active_decoder == 'weather' and weather_decoder.active,
+        'band_mhz': weather_decoder.band_mhz if weather_decoder else None,
+        'sensors': weather_sensors.to_list(),
+        'others': weather_sensors.others,
+        'error': weather_decoder.error if weather_decoder else None,
+    }
+
+
+def weather_broadcast(block: Optional[bytes]):
+    queue_for_listeners(weather_listeners, block, weather_status(), weather_decoder)
+
+
+async def weather_tune(band_mhz: float):
+    """Receive a band of weather sensors, instead of whatever uses the HackRF now."""
+    global weather_decoder
+    async with decoder_lock:
+        if active_decoder == 'weather' and weather_decoder.active and weather_decoder.band_mhz == band_mhz:
+            return
+        # A new decoder for another band: the gateway lets a stream end before it starts the next
+        if active_decoder == 'weather':
+            await _stop_gateway_decoder()
+            await asyncio.sleep(1.5)
+        decoder = WeatherDecoder(band_mhz, lambda message: weather_sensors.add(
+            message, band_mhz, datetime.now().astimezone()))
+        await start_listening('weather', decoder, weather_broadcast)
+        weather_decoder = decoder
 
 
 def airband_status() -> dict:
@@ -1861,7 +1824,7 @@ async def get_data_source_mode():
         'active_decoder': active_decoder,
         'decoder_status': decoder_status,
         'gateway_url': gateway_url,
-        'available_decoders': ['adsb', 'weather', 'subghz', 'aprs', 'recon']
+        'available_decoders': ['adsb', 'subghz', 'aprs', 'recon']
     }
 
 
@@ -1873,11 +1836,11 @@ async def api_start_decoder(decoder_name: str):
     Automatically switches to gateway mode.
     Only ONE decoder can run at a time (HackRF is single-channel).
 
-    decoder_name: adsb, weather, subghz, aprs, recon
+    decoder_name: adsb, subghz, aprs, recon
     """
     global data_source_mode, replay_mode
 
-    valid_decoders = ['adsb', 'weather', 'subghz', 'aprs', 'recon']
+    valid_decoders = ['adsb', 'subghz', 'aprs', 'recon']
     if decoder_name not in valid_decoders:
         return {'status': 'error', 'message': f'Unknown decoder: {decoder_name}. Available: {valid_decoders}'}
 
@@ -1954,6 +1917,48 @@ async def api_fm_scan():
 async def api_fm_status():
     """Station, signal strength, RDS and the stations found."""
     return fm_status()
+
+
+# ── Weather Station API ──────────────────────────────────────────
+
+@app.post("/api/weather/tune/{band_mhz}")
+async def api_weather_tune(band_mhz: float):
+    """Receive weather sensors on 433.92 or 868.3 MHz."""
+    if band_mhz not in WEATHER_BANDS:
+        return JSONResponse(status_code=400, content={
+            'status': 'error', 'message': 'Use ' + ' or '.join(map(str, WEATHER_BANDS))})
+    if not rtl_433_path():
+        return JSONResponse(status_code=501, content={
+            'status': 'error', 'message': 'rtl_433 is not installed, see the README'})
+    problem = await gateway_problem()
+    if problem:
+        return problem
+    await weather_tune(band_mhz)
+    return {'status': 'ok', 'band_mhz': band_mhz}
+
+
+@app.post("/api/weather/stop")
+async def api_weather_stop():
+    """Stop receiving; leaves other decoders alone."""
+    async with decoder_lock:
+        if active_decoder == 'weather':
+            await _stop_gateway_decoder()
+    weather_broadcast(None)
+    return {'status': 'ok'}
+
+
+@app.get("/api/weather/status")
+async def api_weather_status():
+    """Band and all sensors heard, with their latest values."""
+    return weather_status()
+
+
+@app.get("/api/weather/history")
+async def api_weather_history(key: str):
+    """Values of one sensor over the last 24 hours, at most one per minute."""
+    if key not in weather_sensors.sensors:
+        return JSONResponse(status_code=404, content={'status': 'error', 'message': 'Sensor not heard'})
+    return {'key': key, 'history': weather_sensors.history(key)}
 
 
 # ── Airband API ──────────────────────────────────────────────────
@@ -3396,14 +3401,6 @@ async def init_looking_glass_settings(db: Session = Depends(get_db)):
 
 # ========== Recorded Data for the APIs ==========
 
-def _ensure_weather_data():
-    """Load weather data from log if parser is empty"""
-    if weatherstation_parser and len(weatherstation_parser.sensors) == 0 and replay_mode:
-        local_log = Path(__file__).parent / "logs" / "WEATHER" / "WEATHER.TXT"
-        if local_log.exists():
-            for line in local_log.read_text(encoding='utf-8', errors='ignore').split('\n'):
-                weatherstation_parser.parse_line(line.strip())
-
 def _ensure_subghz_data():
     """Load SubGHz data from log if parser is empty"""
     if subghz_parser and len(subghz_parser.signals) == 0 and replay_mode:
@@ -3419,41 +3416,6 @@ def _ensure_recon_data():
         if local_log.exists():
             for line in local_log.read_text(encoding='utf-8', errors='ignore').split('\n'):
                 recon_parser.parse_line(line.strip())
-
-# ========== WeatherStation API Endpoints ==========
-
-@app.get("/api/v1/weather/sensors")
-async def get_weather_sensors():
-    """Get all weather sensors and their current readings"""
-    if not weatherstation_parser:
-        return JSONResponse(content={'status': 'error', 'message': 'WeatherStation parser not initialized'}, status_code=503)
-
-    _ensure_weather_data()
-    sensors = weatherstation_parser.get_sensors_list(sort_by='last_seen')
-    return {
-        'status': 'ok',
-        'sensor_count': len(sensors),
-        'sensors': [s.to_dict() for s in sensors],
-        'timestamp': datetime.now().isoformat()
-    }
-
-@app.get("/api/v1/weather/sensor/{sensor_id}/history")
-async def get_weather_history(sensor_id: str):
-    """Get history data for a specific weather sensor"""
-    if not weatherstation_parser:
-        return JSONResponse(content={'status': 'error', 'message': 'WeatherStation parser not initialized'}, status_code=503)
-
-    _ensure_weather_data()
-    sensor = weatherstation_parser.sensors.get(sensor_id)
-    if not sensor:
-        return JSONResponse(content={'status': 'error', 'message': f'Sensor {sensor_id} not found'}, status_code=404)
-
-    return {
-        'status': 'ok',
-        'sensor_id': sensor_id,
-        'history': sensor.get_history_data(),
-        'current': sensor.to_dict()
-    }
 
 # ========== SubGHz API Endpoints ==========
 

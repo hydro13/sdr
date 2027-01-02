@@ -98,16 +98,14 @@
     },
     {
       "id": "weatherstation",
-      "name": "WeatherStation",
+      "name": "Weather Station",
       "icon": "🌡️",
-      "description": "Weather station decoder",
-      "html": "weatherstation-dashboard.html",
-      "api": "/api/v1/weather",
-      "ws": "/ws/weatherstation",
+      "description": "Wireless thermometers and weather stations nearby",
+      "html": "weather.html",
+      "api": "/api/weather",
+      "ws": "/ws/weather",
       "status": "production",
-      "order": 8,
-      "portapack_app": "weatherstation",
-      "phase": "REPLAY mode working with sample data"
+      "order": 8
     },
     {
       "id": "siggen",
